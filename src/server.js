@@ -25,11 +25,9 @@ if (!JWT_SECRET) {
 }
 const GRACE_MS = 5000; // allowance for network latency at the deadline
 
-
 const app = express();
+app.set("trust proxy", 1);
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
-
 app.use(helmet({
   contentSecurityPolicy: {
     useDefaults: true,
@@ -200,43 +198,6 @@ function sessionPayload(s, exam, qs) {
   };
 }
 
-
-// ---------- Third Eye phone pairing ----------
-const thirdEyeRooms = new Map();
-const THIRD_EYE_TTL_MS = 5 * 60 * 1000;
-
-app.post('/api/sessions/:id/third-eye/pair', auth, async (req, res) => {
-  const session = loadSession(req.params.id, req.user);
-  if (session.status !== 'in_progress') throw new HttpError(409, 'This exam session is no longer active');
-
-  // Remove expired rooms before creating a new one.
-  const now = Date.now();
-  for (const [key, room] of thirdEyeRooms) {
-    if (room.expiresAt <= now) {
-      for (const ws of [room.laptop, room.phone]) {
-        if (ws && ws.readyState === 1) ws.close(1000, 'Pairing expired');
-      }
-      thirdEyeRooms.delete(key);
-    }
-  }
-
-  const pairingToken = crypto.randomBytes(24).toString('hex');
-  const expiresAt = now + THIRD_EYE_TTL_MS;
-  const room = { sessionId: String(session.id), expiresAt, laptop: null, phone: null };
-  thirdEyeRooms.set(pairingToken, room);
-
-  // Use the public origin that served this request. For a phone on another
-  // device, open Invigil through the HTTPS Cloudflare tunnel before pairing.
-  const phoneUrl = `${req.protocol}://${req.get('host')}/phone.html?token=${pairingToken}`;
-  try {
-    const qrDataUrl = await QRCode.toDataURL(phoneUrl, { errorCorrectionLevel: 'M', margin: 2, width: 260 });
-    res.status(201).json({ phoneUrl, qrDataUrl, expiresAt });
-  } catch (err) {
-    thirdEyeRooms.delete(pairingToken);
-    throw err;
-  }
-});
-
 app.get('/api/sessions/:id', auth, (req, res) => {
   const s = loadSession(req.params.id, req.user);
   const exam = db.prepare('SELECT * FROM exams WHERE id=?').get(s.exam_id);
@@ -320,6 +281,57 @@ app.get('/api/me/sessions', auth, (req, res) => {
   const rows = db.prepare(`SELECT s.*, e.title FROM sessions s JOIN exams e ON e.id=s.exam_id
                            WHERE s.user_id=? ORDER BY s.id DESC LIMIT 50`).all(req.user.id);
   res.json({ sessions: rows.map(s => ({ ...sessionSummary(s), examTitle: s.title })) });
+});
+
+
+// ---------- Third Eye phone pairing ----------
+const thirdEyeRooms = new Map();
+const THIRD_EYE_TTL_MS = 5 * 60 * 1000;
+
+app.post('/api/sessions/:id/third-eye/pair', auth, async (req, res) => {
+  const session = loadSession(req.params.id, req.user);
+
+  if (session.status !== 'in_progress') {
+    throw new HttpError(409, 'This exam session is no longer active');
+  }
+
+  const now = Date.now();
+
+  for (const [key, room] of thirdEyeRooms) {
+    if (room.expiresAt <= now) {
+      for (const ws of [room.laptop, room.phone]) {
+        if (ws && ws.readyState === 1) ws.close(1000, 'Pairing expired');
+      }
+      thirdEyeRooms.delete(key);
+    }
+  }
+
+  const pairingToken = crypto.randomBytes(24).toString('hex');
+  const expiresAt = now + THIRD_EYE_TTL_MS;
+
+  thirdEyeRooms.set(pairingToken, {
+    sessionId: String(session.id),
+    expiresAt,
+    laptop: null,
+    phone: null
+  });
+
+  const protocol = String(req.headers['x-forwarded-proto'] || req.protocol)
+    .split(',')[0].trim();
+  const phoneUrl = `${protocol}://${req.get('host')}/phone.html?token=${pairingToken}`;
+
+  try {
+    const qrDataUrl = await QRCode.toDataURL(phoneUrl, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 260
+    });
+
+    res.status(201).json({ phoneUrl, qrDataUrl, expiresAt });
+  } catch (err) {
+    thirdEyeRooms.delete(pairingToken);
+    throw err;
+  }
 });
 
 // ---------- examiner: exams ----------
@@ -494,56 +506,89 @@ app.use((err, _req, res, _next) => {
 
 if (require.main === module) {
   seed();
+
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server });
+  const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
   wss.on('connection', (ws, req) => {
     let parsed;
-    try { parsed = new URL(req.url, `http://${req.headers.host || 'localhost'}`); }
-    catch { ws.close(1008, 'Invalid connection URL'); return; }
+
+    try {
+      parsed = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
+    } catch {
+      ws.close(1008, 'Invalid connection URL');
+      return;
+    }
 
     const pairingToken = parsed.searchParams.get('token') || '';
     const role = parsed.searchParams.get('role') || '';
-    console.log('[Third Eye] WebSocket connection:', { role, hasToken: Boolean(parsed.searchParams.get('token')) });
     const room = thirdEyeRooms.get(pairingToken);
-    if (!room || room.expiresAt <= Date.now() || !['laptop', 'phone'].includes(role)) {
+
+    if (!room || room.expiresAt <= Date.now() ||
+        !['laptop', 'phone'].includes(role)) {
       ws.close(1008, 'Pairing token is invalid or expired');
       return;
     }
-    if (role === 'phone' && room.phone && room.phone.readyState === 1) {
-      ws.close(1008, 'A phone is already paired');
+
+    const session = db.prepare(
+      'SELECT status, deadline FROM sessions WHERE id=?'
+    ).get(room.sessionId);
+
+    if (!session || session.status !== 'in_progress' ||
+        Date.now() > session.deadline + GRACE_MS) {
+      ws.close(1008, 'Exam session is no longer active');
       return;
     }
-    if (role === 'laptop' && room.laptop && room.laptop.readyState === 1) {
-      ws.close(1008, 'Laptop is already connected');
+
+    if (room[role] && room[role].readyState === 1) {
+      ws.close(1008, 'This device is already connected');
       return;
     }
 
     room[role] = ws;
-    ws.on('message', (raw) => {
+
+    ws.on('message', raw => {
       if (room.expiresAt <= Date.now()) {
         ws.close(1008, 'Pairing expired');
         return;
       }
+
       let message;
-      try { message = JSON.parse(raw.toString()); } catch { return; }
-      if (!message || !['offer', 'answer', 'ice', 'ready'].includes(message.type)) return;
+      try {
+        message = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+
+      if (!message || !['offer', 'answer', 'ice', 'ready'].includes(message.type)) {
+        return;
+      }
+
       const other = role === 'laptop' ? room.phone : room.laptop;
+
       if (other && other.readyState === 1) {
-        other.send(JSON.stringify({ type: message.type, data: message.data ?? null }));
+        other.send(JSON.stringify({
+          type: message.type,
+          data: message.data ?? null
+        }));
       }
     });
-    ws.on('close', (code, reason) => {
-  console.log('[Third Eye] WebSocket closed:', {
-    role,
-    code,
-    reason: reason.toString()
-  });
+
+    ws.on('close', () => {
       if (room[role] === ws) room[role] = null;
-      if (!room.laptop && !room.phone) thirdEyeRooms.delete(pairingToken);
+
+      if (!room.laptop && !room.phone) {
+        thirdEyeRooms.delete(pairingToken);
+      }
+    });
+
+    ws.on('error', err => {
+      console.error('[Third Eye] WebSocket error:', err.message);
     });
   });
 
-  server.listen(PORT, () => console.log(`Invigil running on http://localhost:${PORT}`));
+  server.listen(PORT, () => {
+    console.log(`Invigil running on http://localhost:${PORT}`);
+  });
 }
 module.exports = { app, sweepExpired };

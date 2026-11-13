@@ -87,13 +87,13 @@
     </div>
     <aside class="panel side">
       <video id="vid" muted playsinline></video>
-      <div class="panel" id="thirdEyePanel" style="margin-top:14px;padding:14px">
-        <h3 style="margin:0 0 8px">Third Eye — Phone Camera</h3>
-        <p id="thirdEyeStatus" class="st">Phone pairing will appear here.</p>
-        <button class="btn ghost" id="thirdEyePair" type="button">Pair phone</button>
-        <div id="thirdEyeQr" style="margin-top:10px"></div>
-        <video id="thirdEyeVideo" autoplay muted playsinline style="display:none;width:100%;border-radius:10px;margin-top:10px"></video>
-      </div>
+      <div id="thirdEyePanel" style="margin-top:16px;padding:14px;border:1px solid #333;border-radius:10px">
+  <h3 style="font-size:16px;margin:0 0 10px">Third Eye — Phone Camera</h3>
+  <button class="btn" id="thirdEyePair" type="button">Pair phone camera</button>
+  <p id="thirdEyeStatus" style="font-size:13px;margin:10px 0">Phone camera not connected.</p>
+  <div id="thirdEyeQr"></div>
+  <video id="thirdEyeVideo" autoplay muted playsinline style="display:none;width:100%;margin-top:12px;border-radius:8px"></video>
+</div>
       <div class="live"><span><span class="dot" id="dCam"></span>Face</span><span><span class="dot" id="dMic"></span>Audio</span><span><span class="dot" id="dTab"></span>Focus</span></div>
       <div>Integrity score</div>
       <div class="score" id="score">100</div>

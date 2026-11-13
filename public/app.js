@@ -164,12 +164,17 @@ function tick() {
 }
 function stopExam() {
   closeThirdEye();
-  examOn = false; clearInterval(timerH); clearInterval(loopH); clearTimeout(saveH);
+  examOn = false;
+  clearInterval(timerH);
+  clearInterval(loopH);
+  clearTimeout(saveH);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   releaseDevices();
 }
 
+
 // ---------------- Third Eye phone camera ----------------
+
 let thirdEyeSocket = null;
 let thirdEyePeer = null;
 let thirdEyePairToken = null;
@@ -186,19 +191,23 @@ function closeThirdEye() {
     try { thirdEyeSocket.close(); } catch {}
     thirdEyeSocket = null;
   }
+
   if (thirdEyePeer) {
     try { thirdEyePeer.close(); } catch {}
     thirdEyePeer = null;
   }
+
   thirdEyePairToken = null;
   thirdEyeLocalIce = [];
   thirdEyeRemoteIce = [];
+
   const video = $('thirdEyeVideo');
   if (video) {
     video.pause();
     video.srcObject = null;
     video.style.display = 'none';
   }
+
   const qr = $('thirdEyeQr');
   if (qr) qr.replaceChildren();
 }
@@ -208,19 +217,30 @@ async function pairThirdEyePhone() {
     setThirdEyeStatus('Start the exam before pairing a phone.');
     return;
   }
+
   const btn = $('thirdEyePair');
   btn.disabled = true;
   setThirdEyeStatus('Creating secure pairing QR code…');
   $('thirdEyeQr').replaceChildren();
+
   try {
     closeThirdEye();
-    const data = await api('POST', `/sessions/${session.id}/third-eye/pair`, {});
+
+    const data = await api(
+      'POST',
+      `/sessions/${session.id}/third-eye/pair`,
+      {}
+    );
+
     thirdEyePairToken = new URL(data.phoneUrl).searchParams.get('token');
+
     const img = document.createElement('img');
     img.alt = 'Third Eye phone pairing QR code';
     img.src = data.qrDataUrl;
-    img.style.cssText = 'width:260px;max-width:100%;height:auto;background:#fff;padding:8px;border-radius:8px';
+    img.style.cssText =
+      'width:260px;max-width:100%;height:auto;background:#fff;padding:8px;border-radius:8px';
     $('thirdEyeQr').append(img);
+
     const link = document.createElement('a');
     link.href = data.phoneUrl;
     link.target = '_blank';
@@ -229,28 +249,53 @@ async function pairThirdEyePhone() {
     link.style.display = 'block';
     link.style.marginTop = '8px';
     $('thirdEyeQr').append(link);
-    setThirdEyeStatus('Scan this QR code with your phone within 5 minutes. Open Invigil through your HTTPS tunnel for phone camera access.');
+
+    setThirdEyeStatus(
+      'Scan this QR code with your phone within 5 minutes. Use HTTPS for phone camera access.'
+    );
 
     const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProtocol}//${location.host}/?role=laptop&token=${encodeURIComponent(thirdEyePairToken)}`;
+    const wsUrl =
+      `${wsProtocol}//${location.host}/?role=laptop&token=${encodeURIComponent(thirdEyePairToken)}`;
+
     thirdEyeSocket = new WebSocket(wsUrl);
-    thirdEyeSocket.onopen = () => setThirdEyeStatus('QR ready. Waiting for phone camera…');
-    thirdEyeSocket.onerror = () => setThirdEyeStatus('Could not connect to signaling server. Check that Invigil is running.');
+
+    thirdEyeSocket.onopen = () =>
+      setThirdEyeStatus('QR ready. Waiting for phone camera…');
+
+    thirdEyeSocket.onerror = () =>
+      setThirdEyeStatus('Could not connect to signaling server.');
+
     thirdEyeSocket.onclose = () => {
-      if (examOn && thirdEyePairToken) setThirdEyeStatus('Pairing connection closed. Generate a new QR code to try again.');
+      if (examOn && thirdEyePairToken) {
+        setThirdEyeStatus('Pairing connection closed. Generate a new QR code.');
+      }
     };
+
     thirdEyeSocket.onmessage = async event => {
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
+
       try {
         if (msg.type === 'ready') {
           if (thirdEyePeer) thirdEyePeer.close();
-          thirdEyePeer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+
+          thirdEyePeer = new RTCPeerConnection({
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' }
+            ]
+          });
+
           thirdEyePeer.onicecandidate = e => {
-            if (e.candidate && thirdEyeSocket?.readyState === WebSocket.OPEN) {
-              thirdEyeSocket.send(JSON.stringify({ type: 'ice', data: e.candidate }));
+            if (e.candidate &&
+                thirdEyeSocket?.readyState === WebSocket.OPEN) {
+              thirdEyeSocket.send(JSON.stringify({
+                type: 'ice',
+                data: e.candidate
+              }));
             }
           };
+
           thirdEyePeer.ontrack = e => {
             const v = $('thirdEyeVideo');
             v.srcObject = e.streams[0];
@@ -258,27 +303,44 @@ async function pairThirdEyePhone() {
             v.play().catch(() => {});
             setThirdEyeStatus('Phone camera connected.');
           };
+
           const offer = await thirdEyePeer.createOffer();
           await thirdEyePeer.setLocalDescription(offer);
-          thirdEyeSocket.send(JSON.stringify({ type: 'offer', data: thirdEyePeer.localDescription }));
+
+          thirdEyeSocket.send(JSON.stringify({
+            type: 'offer',
+            data: thirdEyePeer.localDescription
+          }));
+
         } else if (msg.type === 'answer' && thirdEyePeer) {
           await thirdEyePeer.setRemoteDescription(msg.data);
-          for (const candidate of thirdEyeRemoteIce) await thirdEyePeer.addIceCandidate(candidate);
+
+          for (const candidate of thirdEyeRemoteIce) {
+            await thirdEyePeer.addIceCandidate(candidate);
+          }
           thirdEyeRemoteIce = [];
+
         } else if (msg.type === 'ice' && thirdEyePeer) {
-          if (thirdEyePeer.remoteDescription) await thirdEyePeer.addIceCandidate(msg.data);
-          else thirdEyeRemoteIce.push(msg.data);
+          if (thirdEyePeer.remoteDescription) {
+            await thirdEyePeer.addIceCandidate(msg.data);
+          } else {
+            thirdEyeRemoteIce.push(msg.data);
+          }
         }
       } catch (e) {
-        setThirdEyeStatus('Camera connection failed: ' + (e.message || 'WebRTC error'));
+        setThirdEyeStatus(
+          'Camera connection failed: ' + (e.message || 'WebRTC error')
+        );
       }
     };
+
   } catch (e) {
     setThirdEyeStatus('Could not create pairing: ' + e.message);
   } finally {
     btn.disabled = false;
   }
 }
+
 $('thirdEyePair')?.addEventListener('click', pairThirdEyePhone);
 
 function renderQ() {
