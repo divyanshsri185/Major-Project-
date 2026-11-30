@@ -29,6 +29,7 @@ const VIEWS = ['auth', 'exams', 'landing', 'examView', 'report', 'admin'];
 function show(id) {
   VIEWS.forEach(v => $(v).classList.toggle('hide', v !== id));
   document.body.classList.toggle('auth-view', id === 'auth');
+  document.body.classList.toggle('report-view', id === 'report');
   window.scrollTo(0, 0);
 }
 function renderNav() {
