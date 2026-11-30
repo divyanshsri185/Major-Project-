@@ -3,9 +3,7 @@
    INVIGIL — PREMIUM AUTHENTICATION DESIGN
    ========================================= */
 
-@supports selector(.wrap:has(#auth:not(.hide))) {
-
-  body:has(#auth:not(.hide)) {
+body.auth-view {
     min-height: 100vh;
     background:
       radial-gradient(ellipse at 12% 42%, rgba(38, 104, 220, .22), transparent 42%),
@@ -13,25 +11,25 @@
       #070e1d;
   }
 
-  .wrap:has(#auth:not(.hide)) {
+  body.auth-view .wrap {
     max-width: 1280px;
     min-height: 100vh;
     padding: 28px 6%;
   }
 
-  .wrap:has(#auth:not(.hide)) header.top {
+  body.auth-view .wrap header.top {
     padding: 12px 0 25px;
     border-bottom: 1px solid rgba(148, 174, 220, .13);
   }
 
-  .wrap:has(#auth:not(.hide)) .logo {
+  body.auth-view .wrap .logo {
     font-family: "Segoe UI", system-ui, sans-serif;
     font-size: 27px;
     font-weight: 800;
     letter-spacing: -1px;
   }
 
-  .wrap:has(#auth:not(.hide)) .logo i {
+  body.auth-view .wrap .logo i {
     background: #4d83ff;
     box-shadow: 0 0 18px rgba(77, 131, 255, .65);
   }
@@ -154,7 +152,7 @@
   }
 
   @media (max-width: 760px) {
-    .wrap:has(#auth:not(.hide)) {
+    body.auth-view .wrap {
       padding: 18px 20px;
     }
 
@@ -175,7 +173,6 @@
       padding: 25px;
     }
   }
-}
 /* Keep inactive application sections hidden */
 .hide {
   display: none !important;

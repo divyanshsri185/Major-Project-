@@ -26,7 +26,11 @@ async function api(method, path, body, raw) {
 
 // ---------------- Views ----------------
 const VIEWS = ['auth', 'exams', 'landing', 'examView', 'report', 'admin'];
-function show(id) { VIEWS.forEach(v => $(v).classList.toggle('hide', v !== id)); window.scrollTo(0, 0); }
+function show(id) {
+  VIEWS.forEach(v => $(v).classList.toggle('hide', v !== id));
+  document.body.classList.toggle('auth-view', id === 'auth');
+  window.scrollTo(0, 0);
+}
 function renderNav() {
   const nav = $('nav');
   if (!user) { nav.innerHTML = '<span class="st">Exam proctoring</span>'; return; }
