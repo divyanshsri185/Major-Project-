@@ -35,6 +35,7 @@ function renderNav() {
 }
 function logout(expired) {
   if (examOn) stopExam();
+  if (user?.role === 'examiner') { closeAdminConnections(); lastLiveIds = ''; }
   token = null; user = null; sessionStorage.removeItem('invigil_token');
   renderNav(); show('auth');
   if (expired) $('authErr').textContent = 'Your session expired. Please sign in again.';
@@ -114,7 +115,7 @@ $('runCheck').onclick = async () => {
     $('vid').srcObject = stream; await $('vid').play().catch(() => {});
     setupAudio();
     if ('FaceDetector' in window) { try { faceDet = new FaceDetector({ fastMode: true, maxDetectedFaces: 3 }); } catch {} }
-    setSt('cFace', faceDet ? 'Detecting…' : 'Using motion check', 'ok');
+    setSt('cFace', faceDet ? 'Face count supported' : 'Face detection unsupported · motion only', faceDet ? 'ok' : 'warn');
     const fs = await fullscreenOk(); setSt('cFs', fs ? 'Ready' : 'Blocked', fs ? 'ok' : 'bad');
     $('chkMsg').textContent = 'All set. You can begin the exam.'; $('begin').disabled = false;
   } catch (e) {
@@ -138,6 +139,7 @@ let examOn = false, session = null, questions = [], ans = {}, cur = 0, deadlineL
 let timerH, loopH, saveH, quiet = false;
 let prevFrame = null, noFace = 0, still = 0, loud = 0;
 const lastSent = {};
+const displayedMessageIds = new Set();
 const w = $('work'), wc = w.getContext('2d', { willReadFrequently: true });
 
 async function startExam() {
@@ -155,6 +157,8 @@ async function startExam() {
   if (hasDevices) { $('vid').srcObject = stream; $('vid').play().catch(() => {}); $('dCam').className = 'dot'; $('dMic').className = 'dot'; }
   else { $('dCam').className = 'dot off'; $('dMic').className = 'dot off'; }
   addLog('Exam started' + (hasDevices ? '' : ' (browser monitoring only)'), '');
+  connectCandidateMonitor();
+  beginCandidateMessagePolling();
   tick(); timerH = setInterval(tick, 1000); loopH = setInterval(monitor, 500);
 }
 function tick() {
@@ -164,6 +168,7 @@ function tick() {
 }
 function stopExam() {
   closeThirdEye();
+  closeCandidateMonitor();
   examOn = false;
   clearInterval(timerH);
   clearInterval(loopH);
@@ -180,6 +185,118 @@ let thirdEyePeer = null;
 let thirdEyePairToken = null;
 let thirdEyeLocalIce = [];
 let thirdEyeRemoteIce = [];
+let monitorSocket = null;
+const monitorPeers = new Map();
+let monitorPollH = null;
+let monitorReconnectH = null;
+let messageCursor = 0;
+
+function closeCandidateMonitor() {
+  clearInterval(monitorPollH); monitorPollH = null;
+  clearTimeout(monitorReconnectH); monitorReconnectH = null;
+  for (const pc of monitorPeers.values()) pc.close();
+  monitorPeers.clear();
+  if (monitorSocket) { const socket = monitorSocket; monitorSocket = null; socket.onclose = null; try { socket.close(); } catch {} }
+}
+
+async function connectMonitorPeer(peerId) {
+  if (monitorPeers.has(peerId)) return;
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  monitorPeers.set(peerId, pc);
+  if (stream) for (const track of stream.getVideoTracks()) pc.addTrack(track, stream);
+  const phoneStream = $('thirdEyeVideo')?.srcObject;
+  if (phoneStream) for (const track of phoneStream.getVideoTracks()) pc.addTrack(track, phoneStream);
+  pc.onicecandidate = e => { if (e.candidate && monitorSocket?.readyState === WebSocket.OPEN) monitorSocket.send(JSON.stringify({ type: 'ice', peerId, data: e.candidate })); };
+  pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); monitorPeers.delete(peerId); } };
+  monitorSocket?.send(JSON.stringify({ type: 'status', peerId, data: {
+    cameraAvailable: !!stream, localStreamId: stream?.id || null,
+    phoneStreamId: $('thirdEyeVideo')?.srcObject?.id || null,
+    browserFaceDetection: typeof window.FaceDetector === 'function'
+  }}));
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  monitorSocket?.send(JSON.stringify({ type: 'offer', peerId, data: pc.localDescription }));
+}
+
+async function renegotiateMonitorPeer(peerId, pc) {
+  if (pc.signalingState !== 'stable' || monitorSocket?.readyState !== WebSocket.OPEN) return;
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  monitorSocket.send(JSON.stringify({ type: 'offer', peerId, data: pc.localDescription }));
+}
+
+async function openCandidateMonitor() {
+  try {
+    const { token: cap } = await api('POST', `/sessions/${session.id}/monitor-capability`, {});
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    monitorSocket = new WebSocket(`${protocol}//${location.host}/?role=monitor&cap=${encodeURIComponent(cap)}`);
+    monitorSocket.onopen = () => monitorSocket.send(JSON.stringify({ type: 'status', data: {
+      cameraAvailable: !!stream, phoneStreamId: $('thirdEyeVideo')?.srcObject?.id || null
+    }}));
+    monitorSocket.onmessage = async ev => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      try {
+        if (msg.type === 'subscribe') await connectMonitorPeer(msg.peerId);
+        else if (msg.type === 'answer' && monitorPeers.has(msg.peerId)) await monitorPeers.get(msg.peerId).setRemoteDescription(msg.data);
+        else if (msg.type === 'ice' && monitorPeers.has(msg.peerId)) await monitorPeers.get(msg.peerId).addIceCandidate(msg.data);
+        else if (msg.type === 'peer-left' && monitorPeers.has(msg.peerId)) { monitorPeers.get(msg.peerId).close(); monitorPeers.delete(msg.peerId); }
+      } catch (err) { console.warn('Examiner monitor connection failed:', err.message); }
+    };
+    const socket = monitorSocket;
+    monitorSocket.onclose = () => {
+      if (monitorSocket === socket) monitorSocket = null;
+      if (examOn) monitorReconnectH = setTimeout(() => {
+        openCandidateMonitor().then(beginCandidateMessagePolling).catch(() => {});
+      }, 2500);
+    };
+  } catch (err) { console.warn('Examiner monitoring unavailable:', err.message); }
+}
+
+async function connectCandidateMonitor() {
+  closeCandidateMonitor();
+  await openCandidateMonitor();
+}
+
+function beginCandidateMessagePolling() {
+  clearInterval(monitorPollH);
+  messageCursor = 0;
+  displayedMessageIds.clear(); $('candidateMessages').replaceChildren();
+  monitorPollH = setInterval(async () => {
+    if (!examOn || !session?.id) return;
+    try {
+      const { messages } = await api('GET', `/sessions/${session.id}/messages?after=${messageCursor}`);
+      for (const msg of messages) {
+        messageCursor = Math.max(messageCursor, msg.id);
+        addCandidateMessage(msg);
+        if (msg.senderRole === 'examiner' && msg.kind === 'warning') toast('Examiner warning: ' + msg.body);
+      }
+      const data = await api('GET', `/sessions/${session.id}`);
+      if (data.session.status !== 'in_progress') {
+        stopExam(); renderReport(data, $('repSum'), $('repTbl'), $('repLog')); show('report');
+      }
+    } catch (err) { if (err.status === 409 || err.status === 404) stopExam(); }
+  }, 2500);
+}
+
+function addCandidateMessage(msg) {
+  if (displayedMessageIds.has(msg.id)) return;
+  displayedMessageIds.add(msg.id);
+  const li = document.createElement('li'); li.className = `message-item ${msg.senderRole === 'examiner' ? 'from-examiner' : ''}`;
+  const label = document.createElement('b'); label.textContent = msg.kind === 'warning' ? 'Examiner warning' : (msg.senderRole === 'examiner' ? 'Examiner' : 'You');
+  const body = document.createElement('span'); body.textContent = msg.body;
+  const time = document.createElement('time'); time.textContent = fdate(msg.createdAt);
+  li.append(label, body, time); $('candidateMessages').append(li);
+}
+
+$('candidateMessageForm').onsubmit = async e => {
+  e.preventDefault();
+  const input = $('candidateMessageInput'), body = input.value.trim();
+  if (!body || !session?.id) return;
+  try {
+    const { message } = await api('POST', `/sessions/${session.id}/messages`, { body });
+    addCandidateMessage(message); messageCursor = Math.max(messageCursor, message.id); input.value = '';
+  } catch (err) { toast('Message not sent: ' + err.message); }
+};
 
 function setThirdEyeStatus(message) {
   const el = $('thirdEyeStatus');
@@ -302,6 +419,10 @@ async function pairThirdEyePhone() {
             v.style.display = 'block';
             v.play().catch(() => {});
             setThirdEyeStatus('Phone camera connected.');
+            for (const [peerId, monitorPc] of monitorPeers) {
+              if (!monitorPc.getSenders().some(sender => sender.track === e.track)) monitorPc.addTrack(e.track, e.streams[0]);
+              renegotiateMonitorPeer(peerId, monitorPc).catch(err => console.warn('Third Eye monitor update failed:', err.message));
+            }
           };
 
           const offer = await thirdEyePeer.createOffer();
@@ -439,7 +560,7 @@ async function monitor() {
   if (bright < 18) { noFace++; $('dCam').className = 'dot off'; if (noFace >= 4) report('cover'); }
   else {
     let faces = null;
-    if (faceDet) { try { faces = await faceDet.detect(v); } catch { faceDet = null; } }
+    if (faceDet) { try { faces = await faceDet.detect(v); } catch { faceDet = null; setSt('cFace', 'Face detection unsupported · motion only', 'warn'); } }
     if (faces) {
       if (faces.length === 0) { noFace++; $('dCam').className = 'dot off'; if (noFace >= 4) report('face'); }
       else { noFace = 0; $('dCam').className = 'dot'; if (faces.length > 1) report('multi'); }
@@ -473,22 +594,35 @@ document.addEventListener('keydown', e => {
 function isTyping() { return false; } // exam answers are multiple choice: block clipboard everywhere
 
 // ---------------- Examiner ----------------
-const ADM = ['admOverview', 'admExams', 'admEditor', 'admDetail'];
+const ADM = ['admOverview', 'admLive', 'admCandidates', 'admReview', 'admReports', 'admExams', 'admEditor', 'admDetail'];
 function admShow(id) { ADM.forEach(v => $(v).classList.toggle('hide', v !== id)); }
+let adminView = 'overview', adminRefreshH = null;
 function adminTab(t) {
-  $('atOverview').setAttribute('aria-selected', t === 'overview'); $('atExams').setAttribute('aria-selected', t === 'exams');
-  if (t === 'overview') { admShow('admOverview'); loadOverview(); } else { admShow('admExams'); loadAdminExams(); }
+  adminView = t;
+  const pane = ({ overview: 'admOverview', live: 'admLive', candidates: 'admCandidates', review: 'admReview', exams: 'admExams', reports: 'admReports' })[t] || 'admOverview';
+  admShow(pane);
+  document.querySelectorAll('[data-admin-view]').forEach(b => b.classList.toggle('active', b.dataset.adminView === t));
+  const titles = { overview: 'Overview', live: 'Live monitoring', candidates: 'Candidates', review: 'Review queue', exams: 'Exams', reports: 'Reports' };
+  $('adminViewTitle').textContent = titles[t] || 'Overview';
+  clearInterval(adminRefreshH); adminRefreshH = null;
+  if (t === 'overview' || t === 'live') adminRefreshH = setInterval(loadLive, 5000);
+  if (t === 'overview') loadOverview();
+  if (t === 'live') loadLive();
+  if (t === 'candidates') loadCandidates();
+  if (t === 'review') loadReviewQueue();
+  if (t === 'exams') loadAdminExams();
+  if (t === 'reports') loadReportCards();
 }
-$('atOverview').onclick = () => adminTab('overview');
-$('atExams').onclick = () => adminTab('exams');
+document.querySelectorAll('[data-admin-view]').forEach(b => b.addEventListener('click', () => adminTab(b.dataset.adminView)));
+$('adminRefresh').onclick = () => adminTab(adminView);
 
 async function loadOverview() {
   const [st, ex] = await Promise.all([api('GET', '/admin/stats'), api('GET', '/admin/exams')]);
-  $('stats').innerHTML = [['Active exams', st.exams], ['Students', st.students], ['Completed sessions', st.sessions],
-    ['In progress now', st.live], ['Need review', st.needsReview]].map(([l, n]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('');
+  $('stats').innerHTML = [['Active exams', st.exams], ['Candidates', st.students], ['Completed sessions', st.sessions],
+    ['Live sessions', st.live], ['Need review', st.needsReview]].map(([l, n]) => `<div class="stat"><b>${n || 0}</b><span>${l}</span></div>`).join('');
   const sel = $('fExam'), keep = sel.value;
   sel.innerHTML = '<option value="">All exams</option>' + ex.exams.map(e => `<option value="${e.id}">${esc(e.title)}</option>`).join('');
-  sel.value = keep; loadSessions();
+  sel.value = keep; await loadSessions(); loadLive();
 }
 async function loadSessions() {
   const q = new URLSearchParams(); if ($('fExam').value) q.set('examId', $('fExam').value); if ($('fStatus').value) q.set('status', $('fStatus').value);
@@ -501,23 +635,255 @@ async function loadSessions() {
   $('sessTbl').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => openSession(tr.dataset.id));
 }
 $('fExam').onchange = loadSessions; $('fStatus').onchange = loadSessions; $('refresh').onclick = loadOverview;
+
+let lastLiveIds = '';
+const adminMonitorConnections = new Map();
+const adminThirdEyeConnections = new Map();
+function closeAdminConnections() {
+  for (const conn of adminMonitorConnections.values()) { conn.pc?.close(); conn.ws?.close(); clearVideoCard(conn.card); }
+  for (const [id, conn] of adminThirdEyeConnections) { conn.peer?.close(); conn.socket?.close(); clearVideoCard(document.querySelector(`[data-live-card="${id}"]`)); }
+  adminMonitorConnections.clear(); adminThirdEyeConnections.clear();
+}
+function clearVideoCard(card) {
+  if (!card) return;
+  card.querySelectorAll('video').forEach(video => { video.pause(); video.srcObject = null; video.classList.remove('visible'); });
+  card.querySelector('.camera-placeholder')?.classList.remove('hide');
+}
+async function loadLive() {
+  if (!user || user.role !== 'examiner') return;
+  try {
+    const live = await api('GET', '/admin/live');
+    $('liveNavCount').textContent = live.sessions.length;
+    $('liveUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const ids = live.sessions.map(s => s.id).join(',');
+    if (ids !== lastLiveIds) {
+      for (const [id, conn] of adminMonitorConnections) if (!live.sessions.some(s => String(s.id) === id)) {
+        conn.pc?.close(); conn.ws?.close(); clearVideoCard(conn.card); adminMonitorConnections.delete(id);
+      }
+      for (const [id, conn] of adminThirdEyeConnections) if (!live.sessions.some(s => String(s.id) === id)) {
+        conn.peer?.close(); conn.socket?.close(); clearVideoCard(document.querySelector(`[data-live-card="${id}"]`)); adminThirdEyeConnections.delete(id);
+      }
+      lastLiveIds = ids;
+      $('liveGrid').innerHTML = live.sessions.length ? live.sessions.map(s => liveCardMarkup(s)).join('') : '<div class="empty-state"><span>◉</span><h3>No active examinations</h3><p>Live candidates will appear here when they begin an exam.</p></div>';
+      $('liveGrid').querySelectorAll('[data-monitor]').forEach(b => b.onclick = () => connectExaminerMonitor(b.dataset.monitor));
+      $('liveGrid').querySelectorAll('[data-pair]').forEach(b => b.onclick = () => pairExaminerPhone(b.dataset.pair));
+      $('liveGrid').querySelectorAll('[data-terminate]').forEach(b => b.onclick = () => terminateSession(b.dataset.terminate));
+      $('liveGrid').querySelectorAll('[data-message-form]').forEach(form => form.onsubmit = e => sendExaminerMessage(e, form.dataset.messageForm));
+      $('liveGrid').querySelectorAll('[data-warning]').forEach(b => b.onclick = () => { const form = b.closest('form'); form.dataset.warning = 'true'; form.requestSubmit(); });
+      $('liveGrid').querySelectorAll('[data-history]').forEach(details => details.ontoggle = () => { if (details.open) loadMessageHistory(details.dataset.history, details.querySelector('ul')); });
+    }
+    live.sessions.forEach(s => {
+      const card = document.querySelector(`[data-live-card="${s.id}"]`);
+      if (!card) return;
+      card.querySelectorAll('[data-camera-status]').forEach(el => el.textContent = s.hasDevices ? 'Candidate camera available' : 'Candidate camera unavailable');
+      card.querySelector('[data-phone-status]').textContent = s.phoneConnected ? 'Third Eye connected' : 'Third Eye not connected';
+      card.querySelector('[data-session-age]').textContent = 'Started ' + fdate(s.startedAt);
+      const integrityBadge = card.querySelector('.live-card-head .badge');
+      integrityBadge.textContent = `${s.integrity} integrity · ${s.flagged} flags`;
+      integrityBadge.className = `badge ${vClass(s.integrity)}`;
+    });
+    $('recentActivity').innerHTML = live.recentEvents.length ? live.recentEvents.map(ev => `<li><span class="activity-mark ${esc(ev.level)}">!</span><span><b>${esc(ev.student)}</b><small>${esc(ev.message)} · ${esc(ev.exam_title)}</small></span><time>${fdate(ev.at)}</time><button class="text-button" data-open-session="${ev.session_id}">Review</button></li>`).join('') : '<li class="empty-inline">No suspicious events have been reported.</li>';
+    $('recentActivity').querySelectorAll('[data-open-session]').forEach(b => b.onclick = () => openSession(b.dataset.openSession));
+  } catch (err) { console.warn('Could not refresh live status:', err.message); }
+}
+
+function liveCardMarkup(s) {
+  return `<article class="live-card" data-live-card="${s.id}" data-phone-stream="">
+    <div class="live-card-head"><div><span class="status-dot"></span><b>${esc(s.student)}</b><small>${esc(s.examTitle)}</small></div><span class="badge ${vClass(s.integrity)}">${s.integrity} integrity · ${s.flagged} flags</span></div>
+    <div class="camera-wrap"><video data-front-video autoplay muted playsinline></video><video data-phone-video autoplay muted playsinline class="phone-feed"></video><div class="camera-placeholder"><span>◉</span><b>Camera preview</b><small data-camera-status>${s.hasDevices ? 'Waiting for examiner connection' : 'Candidate camera unavailable'}</small></div></div>
+    <div class="feed-status"><span data-camera-status>${s.hasDevices ? 'Camera available' : 'Camera unavailable'}</span><span data-phone-status>${s.phoneConnected ? 'Third Eye connected' : 'Third Eye not connected'}</span></div>
+    <div class="capability-status" data-detection-status>Detection capability is reported by the candidate browser.</div>
+    <small class="muted" data-session-age>Started ${fdate(s.startedAt)}</small>
+    <div class="live-actions"><button class="btn sm" data-monitor="${s.id}" ${typeof RTCPeerConnection === 'undefined' ? 'disabled title="WebRTC is unavailable in this browser"' : ''}>${typeof RTCPeerConnection === 'undefined' ? 'WebRTC unavailable' : 'Connect camera'}</button><button class="btn ghost sm" data-pair="${s.id}">Pair phone</button><button class="btn danger ghost sm" data-terminate="${s.id}">End exam</button></div>
+    <form class="message-form live-message" data-message-form="${s.id}"><input maxlength="1000" placeholder="Message or warning…" aria-label="Send candidate message"><button class="btn ghost sm" type="submit">Send</button><button class="btn warning sm" type="button" data-warning="${s.id}">Warn</button></form>
+    <details class="message-history" data-history="${s.id}"><summary>Warning and message history</summary><ul class="message-list"><li class="empty-inline">Open to load history.</li></ul></details>
+  </article>`;
+}
+
+async function connectExaminerMonitor(sessionId) {
+  const key = String(sessionId), card = document.querySelector(`[data-live-card="${key}"]`);
+  if (!card) return;
+  const button = card.querySelector('[data-monitor]'); button.disabled = true; button.textContent = 'Connecting…';
+  try {
+    adminMonitorConnections.get(key)?.ws?.close(); adminMonitorConnections.get(key)?.pc?.close();
+    const { token: cap } = await api('POST', `/admin/sessions/${key}/monitor-capability`, {});
+    const peerId = crypto.randomUUID();
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${location.host}/?role=monitor&cap=${encodeURIComponent(cap)}&peerId=${encodeURIComponent(peerId)}`);
+    const conn = { ws, pc: null, pendingIce: [], peerId, card };
+    adminMonitorConnections.set(key, conn);
+    ws.onmessage = async ev => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      try {
+        if (msg.type === 'status') {
+          conn.localStreamId = msg.data?.localStreamId; conn.phoneStreamId = msg.data?.phoneStreamId;
+          card.dataset.phoneStream = conn.phoneStreamId || '';
+          card.querySelector('[data-detection-status]').textContent = msg.data?.browserFaceDetection ? 'Browser face-count API available · side-glance detection unavailable' : 'Face-count API unsupported · motion checks only · side-glance detection unavailable';
+        } else if (msg.type === 'offer') {
+          conn.pc?.close();
+          const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }); conn.pc = pc;
+          pc.ontrack = trackEvent => {
+            const feed = trackEvent.streams[0];
+            const video = feed?.id === conn.phoneStreamId ? card.querySelector('[data-phone-video]') : card.querySelector('[data-front-video]');
+            video.srcObject = feed || new MediaStream([trackEvent.track]); video.classList.add('visible');
+            card.querySelector('.camera-placeholder').classList.add('hide');
+          };
+          pc.onicecandidate = ice => { if (ice.candidate && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ice', peerId, data: ice.candidate })); };
+          await pc.setRemoteDescription(msg.data);
+          for (const ice of conn.pendingIce) await pc.addIceCandidate(ice); conn.pendingIce = [];
+          const answer = await pc.createAnswer(); await pc.setLocalDescription(answer);
+          ws.send(JSON.stringify({ type: 'answer', data: pc.localDescription }));
+          button.textContent = 'Camera connected';
+        } else if (msg.type === 'ice') {
+          if (conn.pc?.remoteDescription) await conn.pc.addIceCandidate(msg.data); else conn.pendingIce.push(msg.data);
+        } else if (msg.type === 'candidate-offline') { button.textContent = 'Candidate disconnected'; }
+        else if (msg.type === 'candidate-online') { button.textContent = 'Candidate reconnected'; }
+      } catch (err) { console.warn('Examiner video negotiation failed:', err.message); button.textContent = 'Connection failed'; }
+    };
+    ws.onerror = () => { button.textContent = 'Connection unavailable'; };
+    ws.onclose = () => { if (adminMonitorConnections.get(key) === conn) { conn.pc?.close(); adminMonitorConnections.delete(key); } };
+  } catch (err) { button.textContent = err.message; }
+  finally { button.disabled = false; }
+}
+
+async function pairExaminerPhone(sessionId) {
+  try {
+    adminThirdEyeConnections.get(String(sessionId))?.socket?.close();
+    adminThirdEyeConnections.get(String(sessionId))?.peer?.close();
+    const data = await api('POST', `/sessions/${sessionId}/third-eye/pair`, {});
+    $('pairDialogQr').replaceChildren(); const img = document.createElement('img'); img.src = data.qrDataUrl; img.alt = 'Third Eye pairing QR code'; $('pairDialogQr').append(img);
+    $('pairDialogStatus').textContent = 'Scan from the candidate phone within 5 minutes. Use the same HTTPS host as the exam.';
+    $('pairDialog').showModal();
+    const token = new URL(data.phoneUrl).searchParams.get('token');
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(`${protocol}//${location.host}/?role=laptop&token=${encodeURIComponent(token)}`);
+    const state = { socket, peer: null }; adminThirdEyeConnections.set(String(sessionId), state);
+    socket.onopen = () => { $('pairDialogStatus').textContent = 'QR ready. Waiting for phone camera permission…'; };
+    socket.onmessage = async event => {
+      let msg; try { msg = JSON.parse(event.data); } catch { return; }
+      try {
+        if (msg.type === 'ready') {
+          const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }); state.peer = peer;
+          peer.onicecandidate = e => { if (e.candidate && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ice', data: e.candidate })); };
+          peer.ontrack = e => {
+            const card = document.querySelector(`[data-live-card="${sessionId}"]`);
+            const video = card?.querySelector('[data-phone-video]');
+            if (video) { video.srcObject = e.streams[0]; video.classList.add('visible'); card.querySelector('.camera-placeholder').classList.add('hide'); }
+            $('pairDialogStatus').textContent = 'Third Eye camera connected to examiner.';
+          };
+          peer.onconnectionstatechange = () => { if (['failed', 'disconnected'].includes(peer.connectionState)) $('pairDialogStatus').textContent = 'Phone video connection interrupted. Pair again to retry.'; };
+          const offer = await peer.createOffer(); await peer.setLocalDescription(offer);
+          socket.send(JSON.stringify({ type: 'offer', data: peer.localDescription }));
+        } else if (msg.type === 'answer' && state.peer) await state.peer.setRemoteDescription(msg.data);
+        else if (msg.type === 'ice' && state.peer) await state.peer.addIceCandidate(msg.data);
+      } catch (err) { $('pairDialogStatus').textContent = 'Phone video setup failed: ' + err.message; }
+    };
+    socket.onerror = () => { $('pairDialogStatus').textContent = 'Could not connect to signaling. Check the active exam and retry.'; };
+    socket.onclose = () => {
+      state.peer?.close(); state.peer = null;
+      const video = document.querySelector(`[data-live-card="${sessionId}"] [data-phone-video]`);
+      if (video) { video.pause(); video.srcObject = null; video.classList.remove('visible'); }
+      if (adminThirdEyeConnections.get(String(sessionId)) === state) adminThirdEyeConnections.delete(String(sessionId));
+    };
+  } catch (err) { alert('Could not create phone pairing: ' + err.message); }
+}
+$('closePair').onclick = () => $('pairDialog').close();
+
+async function terminateSession(id) {
+  const reason = prompt('Reason for ending this examination (at least 5 characters):');
+  if (reason === null) return;
+  try { await api('POST', `/admin/sessions/${id}/terminate`, { reason }); await loadLive(); await loadOverview(); }
+  catch (err) { alert('Examination was not ended: ' + err.message); }
+}
+
+async function sendExaminerMessage(e, id) {
+  e.preventDefault(); const form = e.currentTarget; const input = form.querySelector('input'); const body = input.value.trim(); if (!body) return;
+  const warn = form.dataset.warning === 'true';
+  try { await api('POST', `/admin/sessions/${id}/messages`, { body, kind: warn ? 'warning' : 'message' }); input.value = ''; delete form.dataset.warning;
+    const details = document.querySelector(`[data-history="${id}"]`); if (details?.open) loadMessageHistory(id, details.querySelector('ul'));
+  }
+  catch (err) { alert('Message was not sent: ' + err.message); }
+}
+
+async function loadMessageHistory(id, list) {
+  try {
+    const { messages } = await api('GET', `/admin/sessions/${id}/messages`);
+    list.innerHTML = messages.map(m => `<li class="message-item ${m.senderRole === 'examiner' ? 'from-examiner' : ''}"><b>${m.kind === 'warning' ? 'Warning' : esc(m.senderRole)}</b><span>${esc(m.body)}</span><time>${fdate(m.createdAt)}</time></li>`).join('') || '<li class="empty-inline">No messages yet.</li>';
+  } catch (err) { list.innerHTML = `<li class="empty-inline">History unavailable: ${esc(err.message)}</li>`; }
+}
+
+async function loadCandidates() {
+  const q = new URLSearchParams({ page: String(candidatesPage), pageSize: String(candidatesPageSize) }); if ($('candidateSearch').value.trim()) q.set('search', $('candidateSearch').value.trim());
+  const { candidates, total } = await api('GET', '/admin/candidates?' + q); candidatesTotal = total;
+  $('candidateTbl').innerHTML = candidates.map(c => `<tr><td><b>${esc(c.name)}</b><br><span class="muted">${esc(c.email)}</span></td><td>${fdate(c.created_at)}</td><td><span class="account-pill ${c.is_active ? 'active' : 'inactive'}">${c.is_active ? 'Active' : 'Deactivated'}</span></td><td>${c.session_count}</td><td><button class="btn ghost sm" data-candidate="${c.id}">Details</button></td></tr>`).join('') || '<tr><td colspan="5" class="empty-inline">No candidates found.</td></tr>';
+  $('candidateTbl').querySelectorAll('[data-candidate]').forEach(b => b.onclick = () => openCandidate(b.dataset.candidate));
+  const start = total ? (candidatesPage - 1) * candidatesPageSize + 1 : 0;
+  const end = Math.min(total, candidatesPage * candidatesPageSize);
+  $('candidatePageLabel').textContent = `${start}–${end} of ${total} candidates`;
+  $('candidatePrev').disabled = candidatesPage <= 1;
+  $('candidateNext').disabled = end >= total;
+}
+let candidateSearchH, candidatesPage = 1, candidatesPageSize = 50, candidatesTotal = 0;
+$('candidateSearch').addEventListener('input', () => { clearTimeout(candidateSearchH); candidatesPage = 1; candidateSearchH = setTimeout(loadCandidates, 250); });
+$('candidatePrev').onclick = () => { if (candidatesPage > 1) { candidatesPage--; loadCandidates(); } };
+$('candidateNext').onclick = () => { if (candidatesPage * candidatesPageSize < candidatesTotal) { candidatesPage++; loadCandidates(); } };
+
+async function openCandidate(id) {
+  const { candidate, sessions } = await api('GET', `/admin/candidates/${id}`);
+  const box = $('candidateDetail'); box.classList.remove('hide');
+  box.innerHTML = `<div class="section-heading"><div><h2>${esc(candidate.name)}</h2><p>${esc(candidate.email)} · Registered ${fdate(candidate.created_at)}</p></div><button class="btn ghost sm" id="candidateStatus">${candidate.is_active ? 'Deactivate account' : 'Reactivate account'}</button></div><h3>Examination history</h3><div class="scroll"><table><thead><tr><th>Exam</th><th>Status</th><th>Score</th><th>Integrity</th><th>Flags</th><th></th></tr></thead><tbody>${sessions.map(s => `<tr><td>${esc(s.examTitle)}</td><td>${esc(s.status)}</td><td>${s.correct ?? '—'}${s.total ? ' / ' + s.total : ''}</td><td>${s.integrity}</td><td>${s.flagged}</td><td><button class="text-button" data-open-session="${s.id}">Review</button></td></tr>`).join('') || '<tr><td colspan="6">No examination attempts yet.</td></tr>'}</tbody></table></div>`;
+  box.querySelectorAll('[data-open-session]').forEach(b => b.onclick = () => openSession(b.dataset.openSession));
+  $('candidateStatus').onclick = async () => {
+    if (candidate.is_active && !confirm(`Deactivate ${candidate.name}'s account? Existing examination records will be kept.`)) return;
+    try { await api('PATCH', `/admin/candidates/${id}/status`, { active: !candidate.is_active }); await loadCandidates(); await openCandidate(id); }
+    catch (err) { alert(err.message); }
+  };
+}
+
+async function loadReviewQueue() {
+  const { sessions } = await api('GET', '/admin/review-queue');
+  $('reviewTbl').innerHTML = sessions.map(s => `<tr><td><b>${esc(s.student)}</b><br><span class="muted">${esc(s.email)}</span></td><td>${esc(s.examTitle)}</td><td>${s.correct ?? '—'}${s.total ? ' / ' + s.total : ''}</td><td><span class="badge ${vClass(s.integrity)}">${s.integrity}</span></td><td>${s.flagged}</td><td>${fdate(s.submittedAt)}</td><td><button class="btn ghost sm" data-review="${s.id}">Review</button></td></tr>`).join('') || '<tr><td colspan="7" class="empty-inline">The review queue is clear.</td></tr>';
+  $('reviewTbl').querySelectorAll('[data-review]').forEach(b => b.onclick = () => openSession(b.dataset.review));
+}
+
+async function loadReportCards() {
+  const { exams } = await api('GET', '/admin/exams');
+  $('reportCards').innerHTML = exams.map(e => `<article class="panel report-card"><div class="eyebrow">EXAM REPORT</div><h3>${esc(e.title)}</h3><p>${e.questionCount} questions · ${Math.round(e.durationSec / 60)} minutes</p><div class="report-summary" id="report-${e.id}">Loading report…</div><button class="btn ghost sm" data-exam-report="${e.id}">Download exam CSV</button></article>`).join('') || '<p class="empty-inline">No exams have been created.</p>';
+  $('reportCards').querySelectorAll('.report-card').forEach(card => { const events = document.createElement('div'); events.className = 'report-events muted'; events.textContent = 'Flag summary loading…'; card.insertBefore(events, card.querySelector('[data-exam-report]')); });
+  for (const e of exams) {
+    try {
+      const { summary, eventRows } = await api('GET', `/admin/exams/${e.id}/report`);
+      $(`report-${e.id}`).innerHTML = `<span><b>${summary.attempts || 0}</b> attempts</span><span><b>${summary.candidates || 0}</b> candidates</span><span><b>${summary.avgPercent ?? '—'}%</b> average score</span><span><b>${summary.avgIntegrity ?? '—'}</b> average integrity</span>`;
+      const card = $('reportCards').querySelector(`[data-exam-report="${e.id}"]`).closest('.report-card');
+      card.querySelector('.report-events').textContent = eventRows.length ? `Most common flags: ${eventRows.slice(0, 3).map(row => `${row.message} (${row.count})`).join(' · ')}` : 'No suspicious events recorded.';
+    }
+    catch (err) { $(`report-${e.id}`).textContent = 'Report unavailable: ' + err.message; }
+  }
+  $('reportCards').querySelectorAll('[data-exam-report]').forEach(b => b.onclick = async () => {
+    try { const res = await api('GET', `/admin/sessions.csv?examId=${b.dataset.examReport}`, null, true); const blob = await res.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `invigil-exam-${b.dataset.examReport}.csv`; a.click(); URL.revokeObjectURL(a.href); }
+    catch (err) { alert('Could not download report: ' + err.message); }
+  });
+}
 $('csv').onclick = async () => {
   const res = await api('GET', '/admin/sessions.csv', null, true); const blob = await res.blob();
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'invigil-sessions.csv'; a.click(); URL.revokeObjectURL(a.href);
 };
 
-let detailId = null;
+let detailId = null, detailOrigin = 'overview';
 async function openSession(id) {
-  const r = await api('GET', '/admin/sessions/' + id); detailId = id;
+  detailOrigin = adminView;
+  const [r, messageData] = await Promise.all([api('GET', '/admin/sessions/' + id), api('GET', `/admin/sessions/${id}/messages`)]); detailId = id;
+  $('adminViewTitle').textContent = 'Session review';
   $('dTitle').textContent = `${r.student.name} — ${r.exam.title}`;
   renderReport(r, $('dSum'), $('dTbl'), $('dLog'),
     `<tr><th>Student</th><td>${esc(r.student.name)} (${esc(r.student.email)})</td></tr><tr><th>Started</th><td>${fdate(r.session.startedAt)}</td></tr>`);
   $('dAns').innerHTML = r.answers.map((a, i) => `<p><b>${i + 1}. ${esc(a.text)}</b><br>
     <span class="ans ${a.chosen === a.correct ? 'good' : 'wrong'}">${a.chosen === null ? 'No answer' : esc(a.options[a.chosen])}</span>
     ${a.chosen === a.correct ? '' : ` · correct: ${esc(a.options[a.correct])}`}</p>`).join('');
+  $('dMessages').innerHTML = messageData.messages.map(m => `<li class="message-item ${m.senderRole === 'examiner' ? 'from-examiner' : ''}"><b>${m.kind === 'warning' ? 'Warning' : esc(m.senderRole)}</b><span>${esc(m.body)}</span><time>${fdate(m.createdAt)}</time></li>`).join('') || '<li class="empty-inline">No examiner warnings or candidate messages.</li>';
   $('dNote').value = r.note || ''; $('dRev').checked = r.reviewed; admShow('admDetail');
 }
-$('backSess').onclick = () => { admShow('admOverview'); loadOverview(); };
+$('backSess').onclick = () => adminTab(detailOrigin);
 $('dSave').onclick = async () => {
   await api('PATCH', '/admin/sessions/' + detailId, { note: $('dNote').value, reviewed: $('dRev').checked });
   $('dSave').textContent = 'Saved ✓'; setTimeout(() => $('dSave').textContent = 'Save review', 1500);

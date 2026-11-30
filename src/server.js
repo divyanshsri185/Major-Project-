@@ -61,13 +61,22 @@ function auth(req, _res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   if (!token) return next(new HttpError(401, 'Sign in required'));
+
   try {
     const p = jwt.verify(token, JWT_SECRET);
     const user = db.prepare('SELECT * FROM users WHERE id=?').get(p.sub);
+
     if (!user) throw new Error('no user');
+
+    if (user.is_active === 0) {
+      return next(new HttpError(403, 'Your account has been deactivated. Contact the administrator.'));
+    }
+
     req.user = user;
     next();
-  } catch { next(new HttpError(401, 'Session expired — please sign in again')); }
+  } catch {
+    next(new HttpError(401, 'Session expired — please sign in again'));
+  }
 }
 const requireExaminer = (req, _res, next) =>
   req.user.role === 'examiner' ? next() : next(new HttpError(403, 'Examiner access only'));
@@ -90,7 +99,8 @@ function finalize(session, status) {
   const now = Date.now();
   db.prepare('UPDATE sessions SET status=?, submitted_at=?, correct=?, total=? WHERE id=?')
     .run(status, Math.min(now, session.deadline), correct, questions.length, session.id);
-  addEvent(session.id, status === 'expired' ? 'expire' : 'submit', now);
+  addEvent(session.id, status === 'expired' ? 'expire' : status === 'terminated' ? 'terminate' : 'submit', now);
+  closeMonitorSession(session.id, `examination ${status}`);
   return db.prepare('SELECT * FROM sessions WHERE id=?').get(session.id);
 }
 
@@ -139,7 +149,13 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
   const email = str(req.body.email, 3, 120, 'Email').toLowerCase();
   const password = str(req.body.password, 1, 128, 'Password');
   const user = db.prepare('SELECT * FROM users WHERE email=?').get(email);
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) throw new HttpError(401, 'Wrong email or password');
+  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+  throw new HttpError(401, 'Wrong email or password');
+}
+
+if (user.is_active === 0) {
+  throw new HttpError(403, 'Your account has been deactivated. Contact the administrator.');
+}
   res.json({ token: sign(user), user: publicUser(user) });
 });
 
@@ -205,6 +221,20 @@ app.get('/api/sessions/:id', auth, (req, res) => {
   res.json(sessionPayload(s, exam, studentQuestions(exam.id)));
 });
 
+// Short-lived, session-scoped capabilities keep full bearer tokens out of URLs
+// used by browser WebSockets.
+const monitorCapabilities = new Map();
+function issueMonitorCapability(sessionId, role, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  monitorCapabilities.set(token, { sessionId: String(sessionId), role, userId, expiresAt: Date.now() + 60 * 60 * 1000 });
+  return token;
+}
+app.post('/api/sessions/:id/monitor-capability', auth, (req, res) => {
+  const s = loadSession(req.params.id, req.user);
+  if (req.user.role !== 'student' || s.status !== 'in_progress') throw new HttpError(409, 'This exam session is no longer active');
+  res.json({ token: issueMonitorCapability(s.id, 'candidate', req.user.id) });
+});
+
 function resultPayload(s, exam) {
   const events = db.prepare('SELECT type,message,level,penalty,at FROM events WHERE session_id=? ORDER BY at').all(s.id);
   return {
@@ -264,8 +294,27 @@ app.post('/api/sessions/:id/events', auth, (req, res) => {
   res.json({ integrity, accepted, remainingMs: Math.max(0, s.deadline - Date.now()) });
 });
 
+app.get('/api/sessions/:id/messages', auth, (req, res) => {
+  const s = loadSession(req.params.id, req.user);
+  const after = Math.max(0, Number(req.query.after) || 0);
+  const messages = db.prepare(`SELECT id, sender_role AS senderRole, kind, body, created_at AS createdAt
+    FROM session_messages WHERE session_id=? AND id>? ORDER BY id LIMIT 100`).all(s.id, after);
+  res.json({ messages });
+});
+
+app.post('/api/sessions/:id/messages', auth, (req, res) => {
+  const s = loadSession(req.params.id, req.user);
+  if (s.status !== 'in_progress') throw new HttpError(409, 'This exam is already closed');
+  const body = str(req.body.body, 1, 1000, 'Message');
+  const now = Date.now();
+  const result = db.prepare('INSERT INTO session_messages (session_id,sender_user_id,sender_role,kind,body,created_at) VALUES (?,?,?,?,?,?)')
+    .run(s.id, req.user.id, 'student', 'message', body, now);
+  res.status(201).json({ message: { id: result.lastInsertRowid, senderRole: 'student', kind: 'message', body, createdAt: now } });
+});
+
 app.post('/api/sessions/:id/submit', auth, (req, res) => {
   let s = loadSession(req.params.id, req.user);
+  if (s.status === 'terminated') throw new HttpError(409, 'This examination was terminated by the examiner');
   const exam = db.prepare('SELECT * FROM exams WHERE id=?').get(s.exam_id);
   if (s.status === 'in_progress') {
     if (req.body && req.body.answers) {
@@ -286,10 +335,28 @@ app.get('/api/me/sessions', auth, (req, res) => {
 
 // ---------- Third Eye phone pairing ----------
 const thirdEyeRooms = new Map();
+const monitorRooms = new Map();
 const THIRD_EYE_TTL_MS = 5 * 60 * 1000;
 
+function closeMonitorSession(sessionId, reason) {
+  const room = monitorRooms.get(String(sessionId));
+  if (room) {
+    for (const ws of [room.candidate, ...room.examiners.values()]) {
+      if (ws && ws.readyState === 1) ws.close(1000, reason);
+    }
+    monitorRooms.delete(String(sessionId));
+  }
+  for (const [key, cap] of monitorCapabilities) if (cap.sessionId === String(sessionId)) monitorCapabilities.delete(key);
+  for (const [key, room] of thirdEyeRooms) {
+    if (room.sessionId === String(sessionId)) {
+      for (const ws of [room.laptop, room.phone]) if (ws && ws.readyState === 1) ws.close(1000, reason);
+      thirdEyeRooms.delete(key);
+    }
+  }
+}
+
 app.post('/api/sessions/:id/third-eye/pair', auth, async (req, res) => {
-  const session = loadSession(req.params.id, req.user);
+  const session = loadSession(req.params.id, req.user, { allowExaminer: true });
 
   if (session.status !== 'in_progress') {
     throw new HttpError(409, 'This exam session is no longer active');
@@ -337,6 +404,79 @@ app.post('/api/sessions/:id/third-eye/pair', auth, async (req, res) => {
 // ---------- examiner: exams ----------
 const admin = express.Router();
 admin.use(auth, requireExaminer);
+// ---------- examiner: candidate management ----------
+
+admin.get('/candidates', (req, res) => {
+  const search = typeof req.query.search === 'string'
+    ? req.query.search.trim().slice(0, 100)
+    : '';
+  const page = Math.max(1, Math.min(100000, Number.parseInt(req.query.page, 10) || 1));
+  const pageSize = Math.max(1, Math.min(100, Number.parseInt(req.query.pageSize, 10) || 50));
+
+  const candidates = db.prepare(`
+    SELECT u.id, u.name, u.email, u.created_at, u.is_active,
+      (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id) AS session_count,
+      (SELECT status FROM sessions s WHERE s.user_id=u.id ORDER BY s.id DESC LIMIT 1) AS last_status
+    FROM users u
+    WHERE u.role = 'student'
+      AND (u.name LIKE ? OR u.email LIKE ?)
+    ORDER BY u.id DESC
+    LIMIT ? OFFSET ?
+  `).all(`%${search}%`, `%${search}%`, pageSize, (page - 1) * pageSize);
+  const total = db.prepare(`SELECT COUNT(*) AS total FROM users WHERE role='student' AND (name LIKE ? OR email LIKE ?)`)
+    .get(`%${search}%`, `%${search}%`).total;
+
+  res.json({
+    page, pageSize, total,
+    candidates: candidates.map(c => ({
+      ...c,
+      is_active: !!c.is_active
+    }))
+  });
+});
+
+admin.get('/candidates/:id', (req, res) => {
+  const candidate = db.prepare(`
+    SELECT id, name, email, created_at, is_active
+    FROM users
+    WHERE id = ? AND role = 'student'
+  `).get(req.params.id);
+
+  if (!candidate) {
+    throw new HttpError(404, 'Candidate not found');
+  }
+
+  const sessions = db.prepare(`
+    SELECT s.*, e.title AS exam_title
+    FROM sessions s
+    JOIN exams e ON e.id = s.exam_id
+    WHERE s.user_id = ?
+    ORDER BY s.id DESC
+  `).all(candidate.id);
+
+  res.json({
+    candidate: {
+      ...candidate,
+      is_active: !!candidate.is_active
+    },
+    sessions: sessions.map(s => ({
+      ...sessionSummary(s),
+      examTitle: s.exam_title
+    }))
+  });
+});
+
+admin.patch('/candidates/:id/status', (req, res) => {
+  const active = req.body.active;
+  if (typeof active !== 'boolean') throw bad('Active must be true or false');
+  const candidate = db.prepare("SELECT id FROM users WHERE id=? AND role='student'").get(req.params.id);
+  if (!candidate) throw new HttpError(404, 'Candidate not found');
+  if (!active && db.prepare("SELECT 1 FROM sessions WHERE user_id=? AND status='in_progress' LIMIT 1").get(candidate.id)) {
+    throw new HttpError(409, 'Candidate has an active examination. End it before deactivating the account.');
+  }
+  db.prepare('UPDATE users SET is_active=? WHERE id=?').run(active ? 1 : 0, candidate.id);
+  res.json({ ok: true, active });
+});
 
 function parseExamBody(b) {
   const title = str(b.title, 3, 140, 'Title');
@@ -416,17 +556,88 @@ admin.delete('/exams/:id', (req, res) => {
   res.json({ ok: true, archived: false });
 });
 
+admin.get('/exams/:id/report', (req, res) => {
+  const exam = db.prepare('SELECT id,title FROM exams WHERE id=?').get(req.params.id);
+  if (!exam) throw new HttpError(404, 'Exam not found');
+  sweepExpired();
+  const summary = db.prepare(`SELECT COUNT(*) AS attempts,
+    SUM(CASE WHEN status='in_progress' THEN 1 ELSE 0 END) AS live,
+    SUM(CASE WHEN status='submitted' THEN 1 ELSE 0 END) AS submitted,
+    SUM(CASE WHEN status='expired' THEN 1 ELSE 0 END) AS expired,
+    SUM(CASE WHEN status='terminated' THEN 1 ELSE 0 END) AS terminated,
+    COUNT(DISTINCT user_id) AS candidates,
+    ROUND(AVG(CASE WHEN status!='in_progress' THEN correct * 100.0 / NULLIF(total,0) END),1) AS avgPercent,
+    ROUND(AVG(CASE WHEN status!='in_progress' THEN integrity END),1) AS avgIntegrity
+    FROM sessions WHERE exam_id=?`).get(exam.id);
+  const eventRows = db.prepare(`SELECT ev.type, ev.message, ev.level, COUNT(*) AS count
+    FROM events ev JOIN sessions s ON s.id=ev.session_id WHERE s.exam_id=? AND ev.level!=''
+    GROUP BY ev.type, ev.message, ev.level ORDER BY count DESC`).all(exam.id);
+  res.json({ exam, summary, eventRows });
+});
+
 // ---------- examiner: sessions & reports ----------
 function sweepExpired() {
   const stale = db.prepare("SELECT * FROM sessions WHERE status='in_progress' AND deadline + ? < ?").all(GRACE_MS, Date.now());
   stale.forEach(s => finalize(s, 'expired'));
 }
 
+admin.get('/live', (_req, res) => {
+  sweepExpired();
+  const rows = db.prepare(`SELECT s.*, u.name AS student, u.email, e.title AS exam_title
+    FROM sessions s JOIN users u ON u.id=s.user_id JOIN exams e ON e.id=s.exam_id
+    WHERE s.status='in_progress' ORDER BY s.started_at DESC LIMIT 200`).all();
+  const recentEvents = db.prepare(`SELECT ev.id, ev.session_id, ev.type, ev.message, ev.level, ev.at,
+    u.name AS student, e.title AS exam_title FROM events ev
+    JOIN sessions s ON s.id=ev.session_id JOIN users u ON u.id=s.user_id JOIN exams e ON e.id=s.exam_id
+    WHERE ev.level!='' ORDER BY ev.id DESC LIMIT 25`).all();
+  res.json({ sessions: rows.map(s => ({ ...sessionSummary(s), student: s.student, email: s.email,
+    examTitle: s.exam_title, phoneConnected: [...thirdEyeRooms.values()].some(r => r.sessionId === String(s.id) && r.phone?.readyState === 1) })), recentEvents });
+});
+
+admin.post('/sessions/:id/monitor-capability', (req, res) => {
+  const s = loadSession(req.params.id, req.user, { allowExaminer: true });
+  if (s.status !== 'in_progress') throw new HttpError(409, 'This exam session is no longer active');
+  res.json({ token: issueMonitorCapability(s.id, 'examiner', req.user.id) });
+});
+
+admin.get('/sessions/:id/messages', (req, res) => {
+  loadSession(req.params.id, req.user, { allowExaminer: true });
+  const messages = db.prepare('SELECT id, sender_role AS senderRole, kind, body, created_at AS createdAt FROM session_messages WHERE session_id=? ORDER BY id DESC LIMIT 100').all(req.params.id);
+  res.json({ messages: messages.reverse() });
+});
+
+admin.post('/sessions/:id/messages', (req, res) => {
+  const s = loadSession(req.params.id, req.user, { allowExaminer: true });
+  if (s.status !== 'in_progress') throw new HttpError(409, 'This exam session is no longer active');
+  const kind = req.body.kind === 'warning' ? 'warning' : 'message';
+  const body = str(req.body.body, 1, 1000, kind === 'warning' ? 'Warning' : 'Message');
+  const now = Date.now();
+  const result = db.prepare('INSERT INTO session_messages (session_id,sender_user_id,sender_role,kind,body,created_at) VALUES (?,?,?,?,?,?)')
+    .run(s.id, req.user.id, 'examiner', kind, body, now);
+  res.status(201).json({ message: { id: result.lastInsertRowid, senderRole: 'examiner', kind, body, createdAt: now } });
+});
+
+admin.get('/review-queue', (_req, res) => {
+  sweepExpired();
+  const rows = db.prepare(`SELECT s.*, u.name AS student, u.email, e.title AS exam_title,
+    (SELECT COUNT(*) FROM events ev WHERE ev.session_id=s.id AND ev.level!='') AS flags
+    FROM sessions s JOIN users u ON u.id=s.user_id JOIN exams e ON e.id=s.exam_id
+    WHERE s.status!='in_progress' AND s.reviewed=0 AND
+      (s.integrity<80 OR EXISTS (SELECT 1 FROM events ev WHERE ev.session_id=s.id AND ev.level!=''))
+    ORDER BY flags DESC, s.submitted_at DESC LIMIT 500`).all();
+  res.json({ sessions: rows.map(s => ({ ...sessionSummary(s), student: s.student, email: s.email,
+    examTitle: s.exam_title, reviewed: false })) });
+});
+
 admin.get('/sessions', (req, res) => {
   sweepExpired();
   const where = [], args = [];
   if (req.query.examId) { where.push('s.exam_id=?'); args.push(Number(req.query.examId)); }
-  if (req.query.status) { where.push('s.status=?'); args.push(String(req.query.status)); }
+  if (req.query.status) {
+    const valid = ['in_progress', 'submitted', 'expired', 'terminated'];
+    if (!valid.includes(String(req.query.status))) throw bad('Invalid session status');
+    where.push('s.status=?'); args.push(String(req.query.status));
+  }
   const rows = db.prepare(`
     SELECT s.*, u.name AS student, u.email, e.title
     FROM sessions s JOIN users u ON u.id=s.user_id JOIN exams e ON e.id=s.exam_id
@@ -437,19 +648,21 @@ admin.get('/sessions', (req, res) => {
 
 admin.get('/sessions.csv', (_req, res) => {
   sweepExpired();
+  const examId = _req.query.examId && Number.isInteger(Number(_req.query.examId)) ? Number(_req.query.examId) : null;
   const rows = db.prepare(`
     SELECT s.*, u.name AS student, u.email, e.title
-    FROM sessions s JOIN users u ON u.id=s.user_id JOIN exams e ON e.id=s.exam_id ORDER BY s.id DESC`).all();
+    FROM sessions s JOIN users u ON u.id=s.user_id JOIN exams e ON e.id=s.exam_id
+    WHERE (? IS NULL OR s.exam_id=?) ORDER BY s.id DESC`).all(examId, examId);
   const esc = (v) => { // also neutralise spreadsheet formula injection
     let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
     return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
   };
-  const head = ['Session', 'Student', 'Email', 'Exam', 'Status', 'Correct', 'Total', 'Integrity', 'Verdict', 'Flagged events', 'Started', 'Submitted'];
+  const head = ['Session', 'Student', 'Email', 'Exam', 'Status', 'Correct', 'Total', 'Integrity', 'Verdict', 'Flagged events', 'Started', 'Submitted', 'Reviewer note'];
   const lines = [head.join(',')];
   for (const s of rows) {
     const sm = sessionSummary(s);
     lines.push([s.id, s.student, s.email, s.title, s.status, s.correct, s.total, s.integrity, sm.verdict, sm.flagged,
-      new Date(s.started_at).toISOString(), s.submitted_at ? new Date(s.submitted_at).toISOString() : ''].map(esc).join(','));
+      new Date(s.started_at).toISOString(), s.submitted_at ? new Date(s.submitted_at).toISOString() : '', s.reviewer_note].map(esc).join(','));
   }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="invigil-sessions.csv"');
@@ -466,6 +679,38 @@ admin.get('/sessions/:id', (req, res) => {
     student: u, reviewed: !!s.reviewed, note: s.reviewer_note,
     answers: examQuestions(exam.id).map(q => ({ text: q.text, options: q.options, correct: q.answer,
       chosen: Number.isInteger(answers[q.id]) ? answers[q.id] : null })),
+  });
+});
+// Admin: terminate an ongoing examination
+admin.post('/sessions/:id/terminate', (req, res) => {
+  const s = db.prepare(
+    'SELECT * FROM sessions WHERE id=?'
+  ).get(req.params.id);
+
+  if (!s) throw new HttpError(404, 'Session not found');
+
+  if (s.status !== 'in_progress') {
+    throw new HttpError(409, 'This examination is already closed');
+  }
+
+  const reason = str(req.body.reason, 5, 500, 'Termination reason');
+
+  const now = Date.now();
+  db.transaction(() => {
+    const questions = examQuestions(s.exam_id);
+    const answers = JSON.parse(s.answers);
+    const correct = questions.reduce((n, q) => n + (answers[q.id] === q.answer ? 1 : 0), 0);
+    db.prepare(`UPDATE sessions SET status='terminated', submitted_at=?, correct=?, total=?, reviewer_note=? WHERE id=?`)
+      .run(now, correct, questions.length, `Terminated by examiner: ${reason}`, s.id);
+    addEvent(s.id, 'terminate', now);
+    db.prepare(`INSERT INTO session_messages (session_id,sender_user_id,sender_role,kind,body,created_at) VALUES (?,?,?,?,?,?)`)
+      .run(s.id, req.user.id, 'examiner', 'warning', `Examination terminated: ${reason}`, now);
+  })();
+  closeMonitorSession(s.id, 'examination terminated');
+
+  res.json({
+    ok: true,
+    message: 'Examination terminated successfully'
   });
 });
 
@@ -486,7 +731,10 @@ admin.get('/stats', (_req, res) => {
     students: g("SELECT COUNT(*) c FROM users WHERE role='student'").c,
     sessions: g("SELECT COUNT(*) c FROM sessions WHERE status!='in_progress'").c,
     live: g("SELECT COUNT(*) c FROM sessions WHERE status='in_progress'").c,
-    needsReview: g("SELECT COUNT(*) c FROM sessions WHERE status!='in_progress' AND reviewed=0 AND integrity<80").c,
+    needsReview: g(`SELECT COUNT(*) c FROM sessions s WHERE s.status!='in_progress' AND s.reviewed=0 AND
+      (s.integrity<80 OR EXISTS (SELECT 1 FROM events ev WHERE ev.session_id=s.id AND ev.level!=''))`).c,
+    candidatesActive: g("SELECT COUNT(*) c FROM users WHERE role='student' AND is_active=1").c,
+    candidatesInactive: g("SELECT COUNT(*) c FROM users WHERE role='student' AND is_active=0").c,
   });
 });
 
@@ -504,10 +752,7 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: status >= 500 ? 'Server error' : err.message });
 });
 
-if (require.main === module) {
-  seed();
-
-  const server = http.createServer(app);
+function attachWebSockets(server) {
   const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
   wss.on('connection', (ws, req) => {
@@ -522,6 +767,59 @@ if (require.main === module) {
 
     const pairingToken = parsed.searchParams.get('token') || '';
     const role = parsed.searchParams.get('role') || '';
+
+    if (role === 'monitor') {
+      const capToken = parsed.searchParams.get('cap') || '';
+      const cap = monitorCapabilities.get(capToken);
+      monitorCapabilities.delete(capToken);
+      if (!cap || cap.expiresAt <= Date.now()) { ws.close(1008, 'Monitoring authorization expired'); return; }
+      const session = db.prepare('SELECT status, deadline, user_id FROM sessions WHERE id=?').get(cap.sessionId);
+      if (!session || session.status !== 'in_progress' || Date.now() > session.deadline + GRACE_MS ||
+          (cap.role === 'candidate' && session.user_id !== cap.userId) || cap.role === 'examiner' &&
+          db.prepare("SELECT role FROM users WHERE id=? AND is_active=1").get(cap.userId)?.role !== 'examiner') {
+        ws.close(1008, 'Monitoring authorization is invalid'); return;
+      }
+      let room = monitorRooms.get(cap.sessionId);
+      if (!room) { room = { candidate: null, examiners: new Map() }; monitorRooms.set(cap.sessionId, room); }
+      if (cap.role === 'candidate') {
+        if (room.candidate?.readyState === 1) { ws.close(1008, 'Candidate monitor is already connected'); return; }
+        room.candidate = ws;
+        for (const [peerId, examiner] of room.examiners) if (examiner.readyState === 1) {
+          examiner.send(JSON.stringify({ type: 'candidate-online', peerId }));
+          ws.send(JSON.stringify({ type: 'subscribe', peerId }));
+        }
+      } else {
+        const peerId = parsed.searchParams.get('peerId') || '';
+        if (!/^[a-zA-Z0-9_-]{8,80}$/.test(peerId) || room.examiners.has(peerId)) { ws.close(1008, 'Invalid monitoring peer'); return; }
+        ws.peerId = peerId;
+        room.examiners.set(peerId, ws);
+        if (room.candidate?.readyState === 1) room.candidate.send(JSON.stringify({ type: 'subscribe', peerId }));
+      }
+      ws.monitorRole = cap.role;
+      ws.monitorSessionId = cap.sessionId;
+      ws.on('message', raw => {
+        let message;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        if (!message || !['subscribe', 'offer', 'answer', 'ice', 'status'].includes(message.type)) return;
+        const peerId = cap.role === 'examiner' ? ws.peerId : String(message.peerId || '');
+        const destination = cap.role === 'candidate' ? room.examiners.get(peerId) : room.candidate;
+        if (!destination || destination.readyState !== 1) return;
+        destination.send(JSON.stringify({ type: message.type, peerId, data: message.data ?? null }));
+      });
+      ws.on('close', () => {
+        if (cap.role === 'candidate' && room.candidate === ws) {
+          room.candidate = null;
+          for (const [peerId, examiner] of room.examiners) if (examiner.readyState === 1) examiner.send(JSON.stringify({ type: 'candidate-offline', peerId }));
+        } else if (cap.role === 'examiner' && room.examiners.get(ws.peerId) === ws) {
+          room.examiners.delete(ws.peerId);
+          if (room.candidate?.readyState === 1) room.candidate.send(JSON.stringify({ type: 'peer-left', peerId: ws.peerId }));
+        }
+        if (!room.candidate && room.examiners.size === 0) monitorRooms.delete(cap.sessionId);
+      });
+      ws.on('error', err => console.error('[Monitor] WebSocket error:', err.message));
+      return;
+    }
+
     const room = thirdEyeRooms.get(pairingToken);
 
     if (!room || room.expiresAt <= Date.now() ||
@@ -577,6 +875,9 @@ if (require.main === module) {
     ws.on('close', () => {
       if (room[role] === ws) room[role] = null;
 
+      const paired = role === 'laptop' ? room.phone : room.laptop;
+      if (paired && paired.readyState === 1) paired.close(1000, 'Paired device disconnected');
+
       if (!room.laptop && !room.phone) {
         thirdEyeRooms.delete(pairingToken);
       }
@@ -587,8 +888,15 @@ if (require.main === module) {
     });
   });
 
+  return wss;
+}
+
+if (require.main === module) {
+  seed();
+  const server = http.createServer(app);
+  attachWebSockets(server);
   server.listen(PORT, () => {
     console.log(`Invigil running on http://localhost:${PORT}`);
   });
 }
-module.exports = { app, sweepExpired };
+module.exports = { app, sweepExpired, attachWebSockets };

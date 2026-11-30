@@ -32,7 +32,7 @@ async function connect() {
     socket = new WebSocket(`${protocol}//${location.host}/?role=phone&token=${encodeURIComponent(token)}`);
     socket.onopen = () => { status('Connected. Waiting for laptop…'); send('ready'); };
     socket.onerror = () => status('Could not connect. Check the Invigil page and scan a fresh QR code.');
-    socket.onclose = () => { status('Connection closed. Return to the laptop and create a new pairing QR code.'); button.disabled = false; };
+    socket.onclose = () => { cleanup(); status('Connection closed. Return to the exam and create a new pairing QR code.'); button.disabled = false; };
     socket.onmessage = async event => {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }

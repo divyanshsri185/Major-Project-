@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   deadline        INTEGER NOT NULL,
   submitted_at    INTEGER,
   status          TEXT NOT NULL DEFAULT 'in_progress'
-                  CHECK (status IN ('in_progress','submitted','expired')),
+                  CHECK (status IN ('in_progress','submitted','expired','terminated')),
   answers         TEXT NOT NULL DEFAULT '{}',   -- JSON {questionId: optionIndex}
   integrity       INTEGER NOT NULL DEFAULT 100,
   correct         INTEGER,
@@ -69,6 +69,27 @@ CREATE TABLE IF NOT EXISTS events (
   at         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, at);
+CREATE TABLE IF NOT EXISTS session_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  sender_user_id INTEGER NOT NULL REFERENCES users(id),
+  sender_role TEXT NOT NULL CHECK (sender_role IN ('student','examiner')),
+  kind TEXT NOT NULL CHECK (kind IN ('message','warning')),
+  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 1000),
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_messages_session ON session_messages(session_id, id);
 `);
+// Safe migration: add account status to existing users.
+const userColumns = db.prepare('PRAGMA table_info(users)').all();
+
+if (!userColumns.some(column => column.name === 'is_active')) {
+  db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+}
+
+// SQLite cannot alter a CHECK constraint in place. Rebuild only this table,
+// preserving every session row and keeping the existing child FK target stable.
+const { migrateSessionStatus } = require('./migrations');
+migrateSessionStatus(db);
 
 module.exports = db;

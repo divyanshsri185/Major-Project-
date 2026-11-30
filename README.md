@@ -31,17 +31,13 @@ Outside production it also creates `student@invigil.local` / `Student123!`.
 
 ## Privacy
 
-Video and audio are analysed **in the browser only** and are never uploaded. The backend receives just the
-event type (e.g. `tab`, `multi`, `audio`). Tell students this up front, and check the consent and data-retention
-rules that apply to you before using proctoring for real assessments.
+Candidate video is sent directly between browsers for examiner live monitoring with WebRTC; it is not uploaded to or recorded by the Invigil server. Microphone audio is analysed locally and is not streamed. The backend stores event types (e.g. `tab`, `multi`, `audio`) and examiner/candidate text messages. Tell students this up front, and check the consent and data-retention rules that apply to you before using proctoring for real assessments.
 
 ## Roles
 
 * **Student** — registers, picks an exam, runs the system check, takes the exam, sees their report. A page reload
   mid-exam resumes the same session with the remaining time.
-* **Examiner** — signs in, builds exams, watches the sessions table, opens a session for the full event timeline
-  and answer review, leaves notes, marks reviewed, downloads CSV. To create more examiners, set
-  `EXAMINER_INVITE_CODE` and have them enter it on the *Create account* tab.
+* **Examiner** — signs in to a dashboard with overview statistics, active session monitoring, candidate search/history, a discrepancy queue, exam reports, notes, account activation controls, warnings and text communication. Examiner-only WebRTC monitoring is browser-to-browser and supports multiple candidate cards. To create more examiners, set `EXAMINER_INVITE_CODE` and have them enter it on the *Create account* tab.
 
 ## API
 
@@ -60,6 +56,10 @@ All routes are under `/api`; send `Authorization: Bearer <token>`.
 | `GET/POST/PUT/DELETE /admin/exams…`  | examiner | Exam CRUD (questions lock once attempted; delete archives) |
 | `GET /admin/sessions`, `/admin/sessions/:id`, `PATCH …` | examiner | Review, notes, reviewed flag |
 | `GET /admin/sessions.csv`, `/admin/stats` | examiner | Export and dashboard numbers                    |
+| `GET /admin/live`, `/admin/review-queue` | examiner | Active sessions, recent flags and review queue |
+| `GET /admin/candidates…`, `PATCH /admin/candidates/:id/status` | examiner | Candidate history and account status |
+| `POST /admin/sessions/:id/terminate`, `/admin/sessions/:id/messages` | examiner | Terminate, warn, or message candidates |
+| `GET /admin/exams/:id/report` | examiner | Per-exam aggregates and flagged event counts |
 
 Event types and their penalties live in `src/rules.js` — edit them there.
 
@@ -79,9 +79,8 @@ test/smoke.js   end-to-end test
 * Set `NODE_ENV=production`, a long random `JWT_SECRET`, and a strong `ADMIN_PASSWORD`.
 * Put it behind HTTPS (Caddy, nginx, or your platform's TLS). `docker build -t invigil . && docker run -p 3000:3000 -v invigil:/data -e JWT_SECRET=… invigil`.
 * Back up the SQLite file at `DB_PATH`. For many concurrent exams, move to Postgres (the SQL is plain and portable).
+* Candidate and Third Eye cameras require camera permission and HTTPS. Microphone permission is only used for local audio-level analysis. Examiner video uses a public STUN endpoint; restrictive NATs/firewalls may require deploying a TURN service and configuring the ICE servers in `public/app.js` and `public/phone.js`.
 
 ## Known limits (be honest with your users)
 
-Browser-based proctoring is a deterrent and a flagging aid, not proof of cheating. A determined student can use a
-second device, and the face check falls back to a crude motion heuristic in browsers without the `FaceDetector`
-API (mostly Chromium). Treat the integrity score as a prompt for human review — the verdict text already says so.
+Browser-based proctoring is a deterrent and a flagging aid, not proof of cheating. A determined student can use a second device. Multiple-face flags depend on the browser's experimental `FaceDetector` API; other browsers use a motion fallback and show that limitation. Side-glance detection is not implemented. Treat the integrity score as a prompt for human review — the verdict text already says so.

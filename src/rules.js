@@ -20,10 +20,11 @@ const RULES = {
   start:  { msg: 'Exam started',                                  pen: 0,  lvl: '' },
   submit: { msg: 'Exam submitted',                                pen: 0,  lvl: '' },
   expire: { msg: 'Time expired — exam auto-submitted',            pen: 0,  lvl: '' },
+  terminate: { msg: 'Examination terminated by examiner',           pen: 0,  lvl: 'b' },
 };
 
 // Client may only report these; start/submit/expire are server-generated.
-const CLIENT_TYPES = new Set(Object.keys(RULES).filter(k => !['start', 'submit', 'expire'].includes(k)));
+const CLIENT_TYPES = new Set(Object.keys(RULES).filter(k => !['start', 'submit', 'expire', 'terminate'].includes(k)));
 
 // Same event type is only counted once per this many ms (matches the UI behaviour).
 const RATE_LIMIT_MS = 5000;
