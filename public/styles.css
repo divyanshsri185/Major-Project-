@@ -176,3 +176,7 @@
     }
   }
 }
+/* Keep inactive application sections hidden */
+.hide {
+  display: none !important;
+}
