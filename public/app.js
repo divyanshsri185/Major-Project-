@@ -333,6 +333,17 @@ function closeThirdEye() {
   if (qr) qr.replaceChildren();
 }
 
+async function addRemoteIceCandidate(peer, candidate, label) {
+  try { await peer.addIceCandidate(candidate); }
+  catch (err) { console.warn(`${label} ICE candidate was ignored:`, err.message); }
+}
+
+async function applyPendingIceCandidates(peer, pending, label) {
+  for (const candidate of pending.splice(0)) {
+    await addRemoteIceCandidate(peer, candidate, label);
+  }
+}
+
 async function pairThirdEyePhone() {
   if (!examOn || !session?.id) {
     setThirdEyeStatus('Start the exam before pairing a phone.');
@@ -380,32 +391,42 @@ async function pairThirdEyePhone() {
       `${wsProtocol}//${location.host}/?role=laptop&token=${encodeURIComponent(thirdEyePairToken)}`;
 
     thirdEyeSocket = new WebSocket(wsUrl);
+    const pairingSocket = thirdEyeSocket;
 
-    thirdEyeSocket.onopen = () =>
-      setThirdEyeStatus('QR ready. Waiting for phone camera…');
+    pairingSocket.onopen = () => {
+      if (thirdEyeSocket === pairingSocket) setThirdEyeStatus('QR ready. Waiting for phone camera…');
+    };
 
-    thirdEyeSocket.onerror = () =>
-      setThirdEyeStatus('Could not connect to signaling server.');
+    pairingSocket.onerror = () => {
+      if (thirdEyeSocket === pairingSocket) setThirdEyeStatus('Could not connect to signaling server.');
+    };
 
-    thirdEyeSocket.onclose = () => {
+    pairingSocket.onclose = () => {
+      if (thirdEyeSocket !== pairingSocket) return;
+      thirdEyePeer?.close();
+      thirdEyePeer = null;
+      thirdEyeRemoteIce = [];
+      thirdEyeSocket = null;
       if (examOn && thirdEyePairToken) {
         setThirdEyeStatus('Pairing connection closed. Generate a new QR code.');
       }
     };
 
-    thirdEyeSocket.onmessage = async event => {
+    pairingSocket.onmessage = async event => {
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
 
       try {
         if (msg.type === 'ready') {
           if (thirdEyePeer) thirdEyePeer.close();
+          thirdEyeRemoteIce = [];
 
           thirdEyePeer = new RTCPeerConnection({
             iceServers: [
               { urls: 'stun:stun.l.google.com:19302' }
             ]
           });
+          thirdEyePeer.addTransceiver('video', { direction: 'recvonly' });
 
           thirdEyePeer.onicecandidate = e => {
             if (e.candidate &&
@@ -439,15 +460,11 @@ async function pairThirdEyePhone() {
 
         } else if (msg.type === 'answer' && thirdEyePeer) {
           await thirdEyePeer.setRemoteDescription(msg.data);
-
-          for (const candidate of thirdEyeRemoteIce) {
-            await thirdEyePeer.addIceCandidate(candidate);
-          }
-          thirdEyeRemoteIce = [];
+          await applyPendingIceCandidates(thirdEyePeer, thirdEyeRemoteIce, 'Third Eye phone');
 
         } else if (msg.type === 'ice' && thirdEyePeer) {
           if (thirdEyePeer.remoteDescription) {
-            await thirdEyePeer.addIceCandidate(msg.data);
+            await addRemoteIceCandidate(thirdEyePeer, msg.data, 'Third Eye phone');
           } else {
             thirdEyeRemoteIce.push(msg.data);
           }
@@ -645,7 +662,7 @@ const adminMonitorConnections = new Map();
 const adminThirdEyeConnections = new Map();
 function closeAdminConnections() {
   for (const conn of adminMonitorConnections.values()) { conn.pc?.close(); conn.ws?.close(); clearVideoCard(conn.card); }
-  for (const [id, conn] of adminThirdEyeConnections) { conn.peer?.close(); conn.socket?.close(); clearVideoCard(document.querySelector(`[data-live-card="${id}"]`)); }
+  for (const [id, conn] of adminThirdEyeConnections) { conn.pendingIce?.splice(0); conn.peer?.close(); conn.socket?.close(); clearVideoCard(document.querySelector(`[data-live-card="${id}"]`)); }
   adminMonitorConnections.clear(); adminThirdEyeConnections.clear();
 }
 function clearVideoCard(card) {
@@ -665,7 +682,7 @@ async function loadLive() {
         conn.pc?.close(); conn.ws?.close(); clearVideoCard(conn.card); adminMonitorConnections.delete(id);
       }
       for (const [id, conn] of adminThirdEyeConnections) if (!live.sessions.some(s => String(s.id) === id)) {
-        conn.peer?.close(); conn.socket?.close(); clearVideoCard(document.querySelector(`[data-live-card="${id}"]`)); adminThirdEyeConnections.delete(id);
+        conn.pendingIce?.splice(0); conn.peer?.close(); conn.socket?.close(); clearVideoCard(document.querySelector(`[data-live-card="${id}"]`)); adminThirdEyeConnections.delete(id);
       }
       lastLiveIds = ids;
       $('liveGrid').innerHTML = live.sessions.length ? live.sessions.map(s => liveCardMarkup(s)).join('') : '<div class="empty-state"><span>◉</span><h3>No active examinations</h3><p>Live candidates will appear here when they begin an exam.</p></div>';
@@ -752,8 +769,13 @@ async function connectExaminerMonitor(sessionId) {
 
 async function pairExaminerPhone(sessionId) {
   try {
-    adminThirdEyeConnections.get(String(sessionId))?.socket?.close();
-    adminThirdEyeConnections.get(String(sessionId))?.peer?.close();
+    const key = String(sessionId);
+    const previous = adminThirdEyeConnections.get(key);
+    if (previous) {
+      previous.pendingIce?.splice(0);
+      previous.peer?.close();
+      previous.socket?.close();
+    }
     const data = await api('POST', `/sessions/${sessionId}/third-eye/pair`, {});
     $('pairDialogQr').replaceChildren(); const img = document.createElement('img'); img.src = data.qrDataUrl; img.alt = 'Third Eye pairing QR code'; $('pairDialogQr').append(img);
     $('pairDialogStatus').textContent = 'Scan from the candidate phone within 5 minutes. Use the same HTTPS host as the exam.';
@@ -761,33 +783,64 @@ async function pairExaminerPhone(sessionId) {
     const token = new URL(data.phoneUrl).searchParams.get('token');
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(`${protocol}//${location.host}/?role=laptop&token=${encodeURIComponent(token)}`);
-    const state = { socket, peer: null }; adminThirdEyeConnections.set(String(sessionId), state);
+    const state = { socket, peer: null, pendingIce: [] }; adminThirdEyeConnections.set(key, state);
     socket.onopen = () => { $('pairDialogStatus').textContent = 'QR ready. Waiting for phone camera permission…'; };
     socket.onmessage = async event => {
       let msg; try { msg = JSON.parse(event.data); } catch { return; }
       try {
         if (msg.type === 'ready') {
+          state.peer?.close();
+          state.pendingIce.splice(0);
           const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }); state.peer = peer;
+          peer.addTransceiver('video', { direction: 'recvonly' });
           peer.onicecandidate = e => { if (e.candidate && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ice', data: e.candidate })); };
-          peer.ontrack = e => {
+          peer.ontrack = async e => {
             const card = document.querySelector(`[data-live-card="${sessionId}"]`);
             const video = card?.querySelector('[data-phone-video]');
-            if (video) { video.srcObject = e.streams[0]; video.classList.add('visible'); card.querySelector('.camera-placeholder').classList.add('hide'); }
-            $('pairDialogStatus').textContent = 'Third Eye camera connected to examiner.';
+            if (!video) {
+              $('pairDialogStatus').textContent = 'Phone video arrived, but this candidate’s monitoring card is no longer available.';
+              return;
+            }
+            video.srcObject = e.streams[0] || new MediaStream([e.track]);
+            video.classList.add('visible');
+            card.querySelector('.camera-placeholder')?.classList.add('hide');
+            try {
+              await video.play();
+              card.querySelector('[data-phone-status]').textContent = 'Third Eye video streaming';
+              $('pairDialogStatus').textContent = 'Third Eye camera is streaming to the examiner.';
+            } catch {
+              card.querySelector('[data-phone-status]').textContent = 'Phone video received · playback needs a tap';
+              $('pairDialogStatus').textContent = 'Phone video received. Close this dialog, then tap the phone preview to start playback.';
+              video.addEventListener('click', () => {
+                video.play().then(() => {
+                  card.querySelector('[data-phone-status]').textContent = 'Third Eye video streaming';
+                  $('pairDialogStatus').textContent = 'Third Eye camera is streaming to the examiner.';
+                }).catch(() => {
+                  $('pairDialogStatus').textContent = 'Playback is still blocked. Check the browser’s media playback settings.';
+                });
+              }, { once: true });
+            }
           };
           peer.onconnectionstatechange = () => { if (['failed', 'disconnected'].includes(peer.connectionState)) $('pairDialogStatus').textContent = 'Phone video connection interrupted. Pair again to retry.'; };
           const offer = await peer.createOffer(); await peer.setLocalDescription(offer);
           socket.send(JSON.stringify({ type: 'offer', data: peer.localDescription }));
-        } else if (msg.type === 'answer' && state.peer) await state.peer.setRemoteDescription(msg.data);
-        else if (msg.type === 'ice' && state.peer) await state.peer.addIceCandidate(msg.data);
+        } else if (msg.type === 'answer' && state.peer) {
+          await state.peer.setRemoteDescription(msg.data);
+          await applyPendingIceCandidates(state.peer, state.pendingIce, 'Admin Third Eye phone');
+        } else if (msg.type === 'ice') {
+          if (state.peer?.remoteDescription) await addRemoteIceCandidate(state.peer, msg.data, 'Admin Third Eye phone');
+          else state.pendingIce.push(msg.data);
+        }
       } catch (err) { $('pairDialogStatus').textContent = 'Phone video setup failed: ' + err.message; }
     };
     socket.onerror = () => { $('pairDialogStatus').textContent = 'Could not connect to signaling. Check the active exam and retry.'; };
     socket.onclose = () => {
+      if (adminThirdEyeConnections.get(key) !== state) return;
+      state.pendingIce.splice(0);
       state.peer?.close(); state.peer = null;
       const video = document.querySelector(`[data-live-card="${sessionId}"] [data-phone-video]`);
       if (video) { video.pause(); video.srcObject = null; video.classList.remove('visible'); }
-      if (adminThirdEyeConnections.get(String(sessionId)) === state) adminThirdEyeConnections.delete(String(sessionId));
+      adminThirdEyeConnections.delete(key);
     };
   } catch (err) { alert('Could not create phone pairing: ' + err.message); }
 }
