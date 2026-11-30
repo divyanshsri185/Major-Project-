@@ -326,3 +326,206 @@ body:has(#admin:not(.hide)) .sr-only { position: absolute; width: 1px; height: 1
   body:has(#admin:not(.hide)) .activity-list li { align-items: flex-start; flex-wrap: wrap; }
   body:has(#admin:not(.hide)) .activity-list time { margin-left: 38px; }
 }
+
+/* Student exam report */
+body:has(#report:not(.hide)) {
+  --report-bg: #07111f;
+  --report-card: rgba(15, 29, 47, .94);
+  --report-line: rgba(143, 170, 218, .14);
+  --report-ink: #e8eef8;
+  --report-muted: #91a3bb;
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 78% 0%, rgba(50, 91, 157, .2), transparent 42%),
+    var(--report-bg);
+  color: var(--report-ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body:has(#report:not(.hide)) .wrap {
+  width: min(1020px, calc(100% - 48px));
+  max-width: none;
+  padding: 22px 0 54px;
+}
+
+body:has(#report:not(.hide)) header.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 36px;
+  padding: 12px 0 18px;
+  border-bottom: 1px solid var(--report-line);
+}
+
+body:has(#report:not(.hide)) .logo {
+  color: #f3f7ff;
+  font: 800 25px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: -.8px;
+}
+
+body:has(#report:not(.hide)) .logo i {
+  background: #6e9bff;
+  box-shadow: 0 0 17px rgba(91, 140, 255, .6);
+}
+
+body:has(#report:not(.hide)) #nav {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+
+body:has(#report:not(.hide)) .who {
+  overflow: hidden;
+  color: var(--report-muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body:has(#report:not(.hide)) .btn {
+  min-height: 40px;
+  padding: 9px 15px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: linear-gradient(120deg, #4b7df2, #6569e9);
+  color: #fff;
+  font: 650 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+  transition: filter .18s ease, transform .18s ease;
+}
+
+body:has(#report:not(.hide)) .btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+body:has(#report:not(.hide)) .btn:focus-visible { outline: 3px solid rgba(117, 156, 255, .5); outline-offset: 2px; }
+body:has(#report:not(.hide)) .btn.ghost {
+  border-color: var(--report-line);
+  background: rgba(255, 255, 255, .035);
+  color: #c9d6e9;
+}
+
+body:has(#report:not(.hide)) #report {
+  max-width: 850px;
+  margin: 0 auto;
+}
+
+body:has(#report:not(.hide)) #report > .panel {
+  padding: clamp(24px, 5vw, 48px);
+  border: 1px solid rgba(133, 166, 210, .17);
+  border-radius: 20px;
+  background: linear-gradient(150deg, rgba(18, 34, 55, .98), var(--report-card));
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .28);
+}
+
+body:has(#report:not(.hide)) #report h2 {
+  margin: 0 0 20px;
+  color: #f4f7ff;
+  font-size: clamp(26px, 4vw, 34px);
+  letter-spacing: -.8px;
+}
+
+body:has(#report:not(.hide)) #repSum {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  color: #c9d6e9;
+  font-size: 16px !important;
+  line-height: 1.6;
+}
+
+body:has(#report:not(.hide)) #repSum .badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 5px 11px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+body:has(#report:not(.hide)) #repSum .badge.ok { color: #8be0bd; background: rgba(41, 171, 119, .14); }
+body:has(#report:not(.hide)) #repSum .badge.warn { color: #ffd28a; background: rgba(195, 135, 45, .16); }
+body:has(#report:not(.hide)) #repSum .badge.bad { color: #ffabb1; background: rgba(202, 63, 79, .16); }
+
+body:has(#report:not(.hide)) #report table {
+  width: 100%;
+  margin: 25px 0 32px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  border: 1px solid var(--report-line);
+  border-radius: 12px;
+  color: var(--report-ink);
+  font-size: 14px;
+}
+
+body:has(#report:not(.hide)) #repTbl tr:nth-child(odd) { background: rgba(255, 255, 255, .025); }
+body:has(#report:not(.hide)) #repTbl th,
+body:has(#report:not(.hide)) #repTbl td {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--report-line);
+  text-align: left;
+}
+body:has(#report:not(.hide)) #repTbl tr:last-child th,
+body:has(#report:not(.hide)) #repTbl tr:last-child td { border-bottom: 0; }
+body:has(#report:not(.hide)) #repTbl th { width: 42%; color: var(--report-muted); font-weight: 600; }
+body:has(#report:not(.hide)) #repTbl td { color: #edf3fd; font-weight: 650; }
+
+body:has(#report:not(.hide)) #report h3 {
+  margin: 25px 0 13px !important;
+  color: #e9f0fc;
+  font-size: 17px;
+  letter-spacing: -.2px;
+}
+
+body:has(#report:not(.hide)) #repLog {
+  display: grid;
+  gap: 8px;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+body:has(#report:not(.hide)) #repLog li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--report-line);
+  border-radius: 10px;
+  background: rgba(6, 16, 28, .42);
+  color: #d8e2f1;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+body:has(#report:not(.hide)) #repLog .t {
+  flex: 0 0 auto;
+  color: #91a9ca;
+  font-variant-numeric: tabular-nums;
+}
+
+body:has(#report:not(.hide)) #repLog .bad { color: #ff9fa6; }
+body:has(#report:not(.hide)) #repLog .warn { color: #ffd28a; }
+body:has(#report:not(.hide)) #repLog .ok { color: #83e2ba; }
+body:has(#report:not(.hide)) #report #again { margin-top: 4px; }
+
+@media (max-width: 600px) {
+  body:has(#report:not(.hide)) .wrap { width: calc(100% - 28px); padding: 12px 0 32px; }
+  body:has(#report:not(.hide)) header.top { align-items: flex-start; margin-bottom: 22px; padding-bottom: 14px; }
+  body:has(#report:not(.hide)) .logo { font-size: 22px; }
+  body:has(#report:not(.hide)) #nav { flex-wrap: wrap; gap: 7px; }
+  body:has(#report:not(.hide)) .who { max-width: 42vw; font-size: 11px; }
+  body:has(#report:not(.hide)) #report > .panel { padding: 23px 18px; border-radius: 15px; }
+  body:has(#report:not(.hide)) #repTbl th,
+  body:has(#report:not(.hide)) #repTbl td { padding: 12px 11px; font-size: 12px; }
+  body:has(#report:not(.hide)) #repTbl th { width: 45%; }
+  body:has(#report:not(.hide)) #repLog li { flex-direction: column; gap: 3px; }
+  body:has(#report:not(.hide)) #report #again { width: 100%; }
+}
