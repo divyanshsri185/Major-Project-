@@ -44,6 +44,9 @@
 
 body.auth-view {
   color: var(--inv-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: var(--inv-font-body);
+  line-height: 1.5;
   min-height: 100vh;
   background:
     radial-gradient(ellipse at 14% 45%, rgba(38, 104, 220, .16), transparent 40%),
@@ -78,53 +81,78 @@ body.auth-view .wrap .logo i {
 
 body.auth-view #auth:not(.hide) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 460px);
+  grid-template-areas: "brand form" "story form";
+  grid-template-rows: auto auto;
+  align-content: center;
   align-items: center;
-  gap: clamp(40px, 8vw, 104px);
-  min-height: min(780px, calc(100vh - 100px));
-  padding: clamp(40px, 7vh, 76px) 2%;
+  column-gap: clamp(48px, 8vw, 112px);
+  row-gap: var(--inv-space-4);
+  min-height: min(780px, calc(100vh - 92px));
+  padding: clamp(48px, 8vh, 88px) 3%;
 }
 
 body.auth-view #auth:not(.hide)::before {
-  content:
-    "SECURE ONLINE EXAMINATIONS\A\A"
-    "Exam with confidence.\A"
-    "Assess with integrity.\A"
-    "Build trust at every step.\A\A"
-    "Invigil brings candidates and examiners together for a more reliable online assessment experience.";
-  white-space: pre-line;
+  content: "INVIGIL  /  ONLINE EXAM INTEGRITY";
+  grid-area: brand;
   display: block;
-  max-width: 570px;
-  color: var(--inv-text-muted);
-  font-size: clamp(16px, 1.35vw, 19px);
-  line-height: 1.8;
-  font-weight: 400;
+  color: var(--inv-blue-soft);
+  font-size: var(--inv-font-meta);
+  font-weight: 700;
+  letter-spacing: .14em;
+}
+
+body.auth-view #auth:not(.hide)::after {
+  content: "Secure exams.\A Fair assessments.\A Confident outcomes.";
+  grid-area: story;
+  align-self: start;
+  max-width: 590px;
+  white-space: pre-line;
+  color: var(--inv-text);
+  font-size: clamp(36px, 4.1vw, 54px);
+  font-weight: 700;
+  letter-spacing: -.045em;
+  line-height: 1.12;
 }
 
 body.auth-view #auth .authbox {
   position: relative;
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
+  grid-area: form;
   justify-self: end;
   padding: clamp(24px, 3vw, 36px);
-  border: 1px solid var(--inv-border);
+  border: 1px solid rgba(145, 163, 187, .2);
   border-radius: var(--inv-radius-panel);
-  background: linear-gradient(155deg, rgba(20, 35, 58, .98), rgba(16, 29, 45, .98));
-  box-shadow: 0 24px 64px rgba(0, 0, 0, .3);
+  background: linear-gradient(155deg, rgba(20, 35, 58, .98), rgba(16, 29, 45, .99));
+  box-shadow: 0 28px 72px rgba(0, 0, 0, .34);
 }
 
 body.auth-view #auth .authbox::before {
   content: "Welcome back";
   display: block;
-  margin: 0 0 var(--inv-space-5);
+  margin: 0 0 var(--inv-space-6);
   color: var(--inv-text);
-  font-size: 25px;
+  font-size: 27px;
   font-weight: 700;
-  letter-spacing: -.5px;
+  letter-spacing: -.035em;
 }
 
 body.auth-view #auth:has(#tabReg[aria-selected="true"]) .authbox::before {
   content: "Create your account";
+}
+
+body.auth-view #authForm::before {
+  content: "Sign in to continue to your secure examination workspace.";
+  display: block;
+  margin: 0 0 var(--inv-space-6);
+  color: var(--inv-text-muted);
+  font-size: var(--inv-font-control);
+  line-height: 1.55;
+}
+
+body.auth-view #auth:has(#tabReg[aria-selected="true"]) #authForm::before {
+  content: "Create a candidate account, or enter an examiner invite code if you have one.";
 }
 
 body.auth-view #auth .tabs {
@@ -139,7 +167,7 @@ body.auth-view #auth .tabs {
 }
 
 body.auth-view #auth .tab {
-  min-height: 40px;
+  min-height: 42px;
   padding: 9px 12px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -159,7 +187,7 @@ body.auth-view #auth .tab[aria-selected="true"] {
 
 body.auth-view #auth .field {
   display: block;
-  margin-bottom: var(--inv-space-4);
+  margin-bottom: var(--inv-space-5);
   color: #c6d3e9;
   font-size: var(--inv-font-control);
   font-weight: 600;
@@ -172,8 +200,8 @@ body.auth-view #auth .field span {
 
 body.auth-view #auth input {
   width: 100%;
-  min-height: 46px;
-  padding: 11px 13px;
+  min-height: 48px;
+  padding: 12px 14px;
   border: 1px solid rgba(145, 163, 187, .28);
   border-radius: var(--inv-radius-control);
   color: var(--inv-text);
@@ -191,9 +219,9 @@ body.auth-view #auth input:focus {
 
 body.auth-view #auth .btn {
   width: 100%;
-  min-height: 46px;
-  margin-top: var(--inv-space-1);
-  padding: 11px 16px;
+  min-height: 48px;
+  margin-top: var(--inv-space-2);
+  padding: 12px 16px;
   border: 1px solid rgba(255, 255, 255, .08);
   border-radius: var(--inv-radius-control);
   color: #fff;
@@ -229,18 +257,24 @@ body.auth-view #auth input:focus-visible {
   body.auth-view .wrap { padding: 18px 20px; }
   body.auth-view #auth:not(.hide) {
     grid-template-columns: 1fr;
+    grid-template-areas: "brand" "story" "form";
+    grid-template-rows: auto auto auto;
+    align-content: start;
+    align-items: start;
     gap: var(--inv-space-6);
     min-height: auto;
-    padding: 34px 0;
+    padding: 40px 0;
   }
   body.auth-view #auth:not(.hide)::before {
+    font-size: 11px;
+  }
+  body.auth-view #auth:not(.hide)::after {
     max-width: 620px;
-    font-size: 16px;
-    line-height: 1.65;
+    font-size: clamp(32px, 8vw, 44px);
   }
   body.auth-view #auth .authbox {
     max-width: 520px;
-    justify-self: center;
+    justify-self: stretch;
     padding: 25px;
   }
 }
@@ -249,7 +283,7 @@ body.auth-view #auth input:focus-visible {
   body.auth-view .wrap { padding: 14px 16px; }
   body.auth-view #auth .authbox { padding: 21px 18px; }
   body.auth-view #auth .authbox::before { font-size: 22px; }
-  body.auth-view #auth:not(.hide)::before { font-size: 15px; }
+  body.auth-view #auth:not(.hide)::after { font-size: 32px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
