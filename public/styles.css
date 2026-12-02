@@ -529,3 +529,298 @@ body.report-view #report #again { margin-top: 4px; }
   body.report-view #repLog li { flex-direction: column; gap: 3px; }
   body.report-view #report #again { width: 100%; }
 }
+
+/* Student application views: shared dark navy theme */
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) {
+  --student-bg: #080f1e;
+  --student-surface: #111c30;
+  --student-panel: #14223a;
+  --student-ink: #edf3ff;
+  --student-muted: #9aabc4;
+  --student-line: #293c59;
+  --student-blue: #477dff;
+  --student-blue-light: #6395ff;
+  --student-green: #36c98b;
+  margin: 0;
+  min-height: 100vh;
+  color: var(--student-ink);
+  color-scheme: dark;
+  background: radial-gradient(ellipse at top left, #15294b 0%, transparent 45%), var(--student-bg);
+  font: 15px/1.6 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .wrap {
+  width: min(1200px, 94%);
+  margin: 0 auto;
+  padding: 22px 0 40px;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) header.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 26px;
+  padding: 12px 0 24px;
+  border-bottom: 1px solid var(--student-line);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .logo {
+  color: #fff;
+  font-size: 25px;
+  font-weight: 800;
+  letter-spacing: -.7px;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .logo i {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 9px;
+  border-radius: 50%;
+  background: var(--student-blue);
+  box-shadow: 0 0 16px var(--student-blue);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) #nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .who,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .st {
+  color: var(--student-muted);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) h1,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) h2,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) h3,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) h4 {
+  color: #f5f8ff;
+  line-height: 1.2;
+  margin-top: 0;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) p {
+  color: var(--student-muted);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .panel {
+  min-width: 0;
+  padding: 22px;
+  margin-bottom: 20px;
+  border: 1px solid var(--student-line);
+  border-radius: 15px;
+  color: var(--student-ink);
+  background: linear-gradient(145deg, var(--student-panel), var(--student-surface));
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .25);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .btn,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) #nav button {
+  min-height: 40px;
+  padding: 10px 17px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: #fff;
+  background: linear-gradient(135deg, #477dff, #3565d8);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform .2s ease, filter .2s ease;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .btn:hover,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) #nav button:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .btn.ghost {
+  border-color: var(--student-line);
+  color: #c6d7f5;
+  background: transparent;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .btn.sm {
+  min-height: 34px;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) label {
+  color: #c6d4eb;
+  font-weight: 600;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) input,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) select,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) textarea {
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid #344967;
+  border-radius: 9px;
+  color: #fff;
+  background: #0b172a;
+  font: inherit;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) input:focus,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) select:focus,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) textarea:focus {
+  border-color: var(--student-blue);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(71, 125, 255, .15);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) input[type="checkbox"],
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) input[type="radio"] {
+  width: auto;
+  margin-right: 8px;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) table {
+  width: 100%;
+  border-collapse: collapse;
+  overflow: hidden;
+  border-radius: 10px;
+  color: var(--student-ink);
+  background: var(--student-surface);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) th {
+  color: #dce8ff;
+  background: #1c3150;
+  text-align: left;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) th,
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--student-line);
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) td {
+  color: #c2d0e5;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) tbody tr:hover {
+  background: #1b2c46;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 20px;
+  color: #dce8ff;
+  background: #243957;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .badge.ok { color: #66e5b1; background: #123b31; }
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .badge.warn { color: #ffd078; background: #49371b; }
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .badge.bad { color: #ff9ba4; background: #4b222b; }
+
+/* Student exam list and system check */
+body:has(#exams:not(.hide)) #examGrid { margin-top: 20px; }
+body:has(#exams:not(.hide)) #examGrid > .card { display: flex; flex-direction: column; align-items: flex-start; }
+body:has(#exams:not(.hide)) #examGrid > .card .btn { margin-top: auto; }
+body:has(#exams:not(.hide)) #exams .scroll { margin-top: 12px; }
+
+body:has(#landing:not(.hide)) .hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(320px, .9fr);
+  align-items: center;
+  gap: 32px;
+  padding: 32px 0;
+}
+
+body:has(#landing:not(.hide)) .hero h1 {
+  max-width: 700px;
+  font-size: clamp(32px, 5vw, 54px);
+  letter-spacing: -1.5px;
+}
+
+body:has(#landing:not(.hide)) .hero p { font-size: 17px; }
+body:has(#landing:not(.hide)) .hero p[style] { font-size: 15px; }
+body:has(#landing:not(.hide)) .checks { display: grid; gap: 12px; margin: 18px 0; padding: 0; list-style: none; }
+body:has(#landing:not(.hide)) .checks li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--student-line); }
+body:has(#landing:not(.hide)) .row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+body:has(#landing:not(.hide)) .feat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 10px; }
+body:has(#landing:not(.hide)) .feat > div { padding: 18px; border: 1px solid var(--student-line); border-radius: 13px; background: rgba(17, 28, 48, .72); }
+body:has(#landing:not(.hide)) .feat h3 { margin-bottom: 8px; font-size: 16px; }
+body:has(#landing:not(.hide)) .feat p { margin: 0; font-size: 13px; }
+
+/* Active examination, monitoring panel and Third Eye controls */
+body:has(#examView:not(.hide)) #examView { margin-top: 20px; }
+body:has(#examView:not(.hide)) .exam { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, .38fr); align-items: start; gap: 18px; }
+body:has(#examView:not(.hide)) .exam > .panel { margin: 0; }
+body:has(#examView:not(.hide)) .bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 42px; padding-bottom: 12px; border-bottom: 1px solid var(--student-line); }
+body:has(#examView:not(.hide)) .timer,
+body:has(#examView:not(.hide)) #qNum { color: var(--student-blue-light); font-weight: 700; }
+body:has(#examView:not(.hide)) #qText { margin: 20px 0; color: #fff; font-size: 20px; line-height: 1.5; }
+body:has(#examView:not(.hide)) #opts { display: grid; gap: 12px; }
+body:has(#examView:not(.hide)) .opt { padding: 13px 16px; border: 1px solid var(--student-line); border-radius: 10px; color: var(--student-ink); background: #1a2b46; cursor: pointer; }
+body:has(#examView:not(.hide)) .opt:hover,
+body:has(#examView:not(.hide)) .opt.sel { border-color: var(--student-blue); background: #203c6c; }
+body:has(#examView:not(.hide)) .side { align-self: start; padding: 18px; background: var(--student-surface); }
+body:has(#examView:not(.hide)) #vid,
+body:has(#examView:not(.hide)) #thirdEyeVideo { display: block; width: 100%; max-width: 520px; border: 1px solid var(--student-line); border-radius: 12px; background: #050a13; }
+body:has(#examView:not(.hide)) #thirdEyePanel { padding: 14px; border: 1px solid var(--student-line) !important; border-radius: 12px; background: var(--student-surface); }
+body:has(#examView:not(.hide)) #thirdEyeQr { max-width: 220px; padding: 10px; border-radius: 10px; background: #fff; }
+body:has(#examView:not(.hide)) .live { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; color: var(--student-green); font-weight: 700; }
+body:has(#examView:not(.hide)) .dot { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; background: var(--student-green); }
+body:has(#examView:not(.hide)) .dot.off { background: #ff6b78; }
+body:has(#examView:not(.hide)) .score { color: var(--student-blue-light); font-size: 30px; font-weight: 800; }
+body:has(#examView:not(.hide)) .meter { height: 8px; overflow: hidden; border-radius: 20px; background: #263954; }
+body:has(#examView:not(.hide)) .meter b { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #477dff, #36c98b); }
+body:has(#examView:not(.hide)) .log { display: grid; gap: 7px; max-height: 190px; overflow: auto; margin: 8px 0 0; padding-left: 20px; color: var(--student-muted); font-size: 13px; }
+body:has(#examView:not(.hide)) .candidate-chat { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--student-line); }
+body:has(#examView:not(.hide)) .message-list { display: grid; gap: 8px; max-height: 180px; overflow: auto; margin: 10px 0; padding: 0; list-style: none; }
+body:has(#examView:not(.hide)) .message-list li { padding: 9px 11px; border-left: 2px solid #648cff; border-radius: 6px; color: #e1e9f5; background: rgba(6, 16, 28, .5); font-size: 13px; }
+body:has(#examView:not(.hide)) .message-form { display: flex; align-items: center; gap: 8px; }
+body:has(#examView:not(.hide)) .message-form input { flex: 1; width: 100%; margin: 0; }
+
+body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) :focus-visible {
+  outline: 2px solid var(--student-blue-light);
+  outline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .wrap { width: 94%; padding-top: 12px; }
+  body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) header.top { gap: 10px; padding-bottom: 16px; }
+  body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .grid2 { grid-template-columns: 1fr; gap: 12px; }
+  body:has(#landing:not(.hide)) .hero { grid-template-columns: 1fr; gap: 16px; padding: 18px 0; }
+  body:has(#landing:not(.hide)) .feat { grid-template-columns: 1fr; }
+  body:has(#examView:not(.hide)) .exam { grid-template-columns: 1fr; gap: 12px; }
+  body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .panel { padding: 18px; }
+  body:has(#exams:not(.hide)) .scroll table { min-width: 600px; }
+}
+
+@media (max-width: 480px) {
+  body:has(#exams:not(.hide), #landing:not(.hide), #examView:not(.hide)) .logo { font-size: 22px; }
+  body:has(#examView:not(.hide)) #qText { font-size: 18px; }
+  body:has(#examView:not(.hide)) .message-form { align-items: stretch; flex-wrap: wrap; }
+  body:has(#examView:not(.hide)) .message-form input { flex-basis: 100%; }
+  body:has(#examView:not(.hide)) .message-form button { flex: 1; }
+}
